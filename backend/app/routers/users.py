@@ -1,0 +1,288 @@
+import hashlib
+import logging
+import mimetypes
+import secrets
+from datetime import datetime, timezone
+from pathlib import Path
+
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
+from fastapi.responses import FileResponse
+from sqlalchemy import delete, func, or_, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.concurrency import run_in_threadpool
+
+from app.config import settings
+from app.database import get_db
+from app.models import ProfilePicture, RefreshToken, User
+from app.routers.attachments import (
+    ALLOWED_FILE_TYPES,
+    CANONICAL_MIME_TYPES,
+    GENERIC_MIME_TYPES,
+    safe_stored_path,
+    validate_file_signature,
+)
+from app.schemas import ChangePasswordRequest, UpdateProfileRequest
+from app.security import get_current_user, hash_password, verify_password
+from app.utils import parse_uuid, public_user
+from app.websocket_manager import manager
+
+router = APIRouter(prefix="/api/users", tags=["USERS"])
+logger = logging.getLogger(__name__)
+PROFILE_PICTURE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
+
+
+async def delete_profile_picture_record(db: AsyncSession, picture_id: str) -> None:
+    try:
+        picture_uuid = parse_uuid(picture_id, "profile_picture_id")
+    except HTTPException:
+        return
+    result = await db.execute(select(ProfilePicture).where(ProfilePicture.id == picture_uuid))
+    picture = result.scalar_one_or_none()
+    if not picture:
+        return
+    stored_filename = picture.stored_filename
+    await db.execute(delete(ProfilePicture).where(ProfilePicture.id == picture_uuid))
+    await db.commit()
+    try:
+        path = safe_stored_path({"stored_filename": stored_filename})
+        if path.is_file():
+            path.unlink()
+    except FileNotFoundError:
+        pass
+    except OSError:
+        logger.exception("Could not remove replaced profile picture %s", picture_id)
+
+
+async def publish_profile_update(user: User) -> None:
+    await manager.broadcast_all(
+        {
+            "event": "user.profile_updated",
+            "data": {"user": public_user(user)},
+        }
+    )
+
+
+@router.get("/", summary="List registered users")
+async def list_users(
+    search: str = "",
+    page: int = Query(1, ge=1),
+    limit: int = Query(20, ge=1, le=100),
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    stmt = select(User).where(User.id != user.id)
+    count_stmt = select(func.count()).select_from(User).where(User.id != user.id)
+    if search:
+        pattern = f"%{search}%"
+        condition = or_(User.full_name.ilike(pattern), User.username.ilike(pattern))
+        stmt = stmt.where(condition)
+        count_stmt = count_stmt.where(condition)
+
+    stmt = stmt.offset((page - 1) * limit).limit(limit)
+    result = await db.execute(stmt)
+    items = [public_user(item) for item in result.scalars().all()]
+    total = (await db.execute(count_stmt)).scalar_one()
+    return {"items": items, "total": total, "page": page, "limit": limit}
+
+
+@router.get("/me", summary="Get my profile")
+async def my_profile(user: User = Depends(get_current_user)):
+    return public_user(user, include_email=True)
+
+
+@router.post("/me/profile-picture", summary="Upload or replace my profile picture")
+async def upload_profile_picture(
+    file: UploadFile = File(...),
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    original_name = Path((file.filename or "profile-picture").replace("\\", "/")).name
+    suffix = Path(original_name).suffix.lower()
+    if suffix not in PROFILE_PICTURE_EXTENSIONS:
+        raise HTTPException(
+            status_code=400,
+            detail={"code": "UNSUPPORTED_PROFILE_PICTURE", "message": "Use a JPG, JPEG, PNG, or WEBP image"},
+        )
+
+    expected_mimes = ALLOWED_FILE_TYPES[suffix]
+    mime_type = (file.content_type or mimetypes.guess_type(original_name)[0] or "application/octet-stream").lower()
+    if mime_type not in expected_mimes and mime_type not in GENERIC_MIME_TYPES:
+        raise HTTPException(
+            status_code=400,
+            detail={"code": "PROFILE_PICTURE_MIME_MISMATCH", "message": "The image content type does not match its extension"},
+        )
+
+    settings.upload_dir.mkdir(parents=True, exist_ok=True)
+    stored_name = f"profile-{secrets.token_hex(16)}{suffix}"
+    path = settings.upload_dir.resolve() / stored_name
+    digest = hashlib.sha256()
+    file_size = 0
+    picture_id = None
+    committed = False
+    previous_picture_id = user.profile_picture_id
+    try:
+        with path.open("xb") as destination:
+            while True:
+                chunk = await file.read(1024 * 1024)
+                if not chunk:
+                    break
+                file_size += len(chunk)
+                if file_size > settings.max_profile_picture_size:
+                    raise HTTPException(
+                        status_code=413,
+                        detail={"code": "PROFILE_PICTURE_TOO_LARGE", "message": "Profile picture exceeds the configured size limit"},
+                    )
+                digest.update(chunk)
+                await run_in_threadpool(destination.write, chunk)
+        if file_size == 0:
+            raise HTTPException(
+                status_code=400,
+                detail={"code": "EMPTY_PROFILE_PICTURE", "message": "Empty images cannot be uploaded"},
+            )
+        await run_in_threadpool(validate_file_signature, path, suffix)
+
+        now = datetime.now(timezone.utc)
+        picture = ProfilePicture(
+            user_id=user.id,
+            original_filename=original_name,
+            stored_filename=stored_name,
+            file_size=file_size,
+            mime_type=CANONICAL_MIME_TYPES[suffix],
+            checksum=digest.hexdigest(),
+            created_at=now,
+        )
+        db.add(picture)
+        await db.flush()
+        picture_id = picture.id
+        profile_url = f"/api/users/{user.id}/avatar/{picture_id}"
+
+        user.profile_picture = profile_url
+        user.profile_picture_id = picture_id
+        user.profile_picture_updated_at = now
+        user.updated_at = now
+        await db.commit()
+        await db.refresh(user)
+        committed = True
+
+        if previous_picture_id and previous_picture_id != picture_id:
+            await delete_profile_picture_record(db, previous_picture_id)
+        await publish_profile_update(user)
+        return public_user(user, include_email=True)
+    finally:
+        await file.close()
+        if not committed:
+            await db.rollback()
+            if path.exists():
+                await run_in_threadpool(path.unlink)
+
+
+@router.delete("/me/profile-picture", summary="Remove my profile picture")
+async def remove_profile_picture(
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    previous_picture_id = user.profile_picture_id
+    now = datetime.now(timezone.utc)
+    user.profile_picture = None
+    user.profile_picture_id = None
+    user.profile_picture_updated_at = None
+    user.updated_at = now
+    await db.commit()
+    await db.refresh(user)
+    if previous_picture_id:
+        await delete_profile_picture_record(db, previous_picture_id)
+    await publish_profile_update(user)
+    return public_user(user, include_email=True)
+
+
+@router.get("/{user_id}/avatar/{picture_id}", summary="Get a versioned profile picture")
+async def get_profile_picture(
+    user_id: str,
+    picture_id: str,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    owner_id = parse_uuid(user_id, "user_id")
+    picture_uuid = parse_uuid(picture_id, "profile_picture_id")
+    owner = (await db.execute(select(User).where(User.id == owner_id))).scalar_one_or_none()
+    if not owner or owner.profile_picture_id != picture_uuid:
+        raise HTTPException(status_code=404, detail={"code": "PROFILE_PICTURE_NOT_FOUND", "message": "Profile picture not found"})
+    picture = (
+        await db.execute(select(ProfilePicture).where(ProfilePicture.id == picture_uuid, ProfilePicture.user_id == owner_id))
+    ).scalar_one_or_none()
+    if not picture:
+        raise HTTPException(status_code=404, detail={"code": "PROFILE_PICTURE_NOT_FOUND", "message": "Profile picture not found"})
+    path = safe_stored_path({"stored_filename": picture.stored_filename})
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail={"code": "PROFILE_PICTURE_FILE_NOT_FOUND", "message": "Profile picture file is unavailable"})
+    return FileResponse(path, media_type=picture.mime_type, headers={"Cache-Control": "private, max-age=31536000, immutable"})
+
+
+@router.get("/{user_id}", summary="Get user details")
+async def get_user(
+    user_id: str,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    target_id = parse_uuid(user_id, "user_id")
+    found = (await db.execute(select(User).where(User.id == target_id))).scalar_one_or_none()
+    if not found:
+        raise HTTPException(status_code=404, detail={"code": "USER_NOT_FOUND", "message": "User not found"})
+    return public_user(found)
+
+
+@router.put("/me", summary="Update my profile")
+async def update_profile(
+    payload: UpdateProfileRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    changes = payload.model_dump(exclude_unset=True)
+    if "email" in changes and changes["email"] is not None:
+        normalized_email = str(changes["email"]).lower()
+        duplicate = (
+            await db.execute(
+                select(User).where(func.lower(User.email) == normalized_email, User.id != user.id)
+            )
+        ).scalar_one_or_none()
+        if duplicate:
+            raise HTTPException(status_code=400, detail={"code": "DUPLICATE_EMAIL", "message": "Email is already in use"})
+        user.email = normalized_email
+    if "full_name" in changes and changes["full_name"] is not None:
+        user.full_name = changes["full_name"].strip()
+    if not changes:
+        return public_user(user, include_email=True)
+    user.updated_at = datetime.now(timezone.utc)
+    await db.commit()
+    await db.refresh(user)
+    return public_user(user, include_email=True)
+
+
+@router.put("/me/password", summary="Change password")
+async def change_password(
+    payload: ChangePasswordRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    if not verify_password(payload.current_password, user.password_hash):
+        raise HTTPException(status_code=400, detail={"code": "INVALID_PASSWORD", "message": "Current password is incorrect"})
+    now = datetime.now(timezone.utc)
+    user.password_hash = hash_password(payload.new_password)
+    user.updated_at = now
+    await db.execute(
+        update(RefreshToken)
+        .where(RefreshToken.user_id == user.id, RefreshToken.revoked_at.is_(None))
+        .values(revoked_at=now)
+    )
+    await db.commit()
+    return {"message": "Password changed successfully"}
+
+
+@router.delete("/me", summary="Delete account")
+async def delete_account(
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    await db.execute(delete(User).where(User.id == user.id))
+    await db.commit()
+    return {"message": "Account deleted successfully"}

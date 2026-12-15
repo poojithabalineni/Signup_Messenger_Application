@@ -1,0 +1,149 @@
+import { useEffect, useRef, useState } from "react";
+import { AlertCircle, Check, CheckCheck, Clock3, Copy, Forward, MoreHorizontal, Pencil, Pin, Reply, SmilePlus, Trash2 } from "lucide-react";
+import Avatar from "./Avatar";
+import AttachmentPreview from "./AttachmentPreview";
+import ReactionPicker from "./ReactionPicker";
+
+function messageTime(value) {
+  if (!value) return "";
+  return new Intl.DateTimeFormat("en-IN", {
+    timeZone: "Asia/Kolkata",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: true,
+  }).format(new Date(value));
+}
+
+export default function MessageBubble({ message, outgoing, isGroup, currentUser, participants = [], onReply, onEdit, onDelete, onCopy, onReact, onRead }) {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [reactionPickerOpen, setReactionPickerOpen] = useState(false);
+  const menuRef = useRef(null);
+  const rowRef = useRef(null);
+  const readSent = useRef(false);
+  const deletedForEveryone = message.is_deleted_for_everyone || message.is_deleted;
+
+  useEffect(() => {
+    readSent.current = false;
+    if (outgoing || deletedForEveryone || !onRead || typeof IntersectionObserver === "undefined") return undefined;
+    let visible = false;
+    const markVisibleAsRead = () => {
+      if (visible && !readSent.current && document.visibilityState === "visible") {
+        readSent.current = true;
+        onRead(message.id);
+      }
+    };
+    const observer = new IntersectionObserver(([entry]) => {
+      visible = entry.isIntersecting && entry.intersectionRatio >= 0.6;
+      markVisibleAsRead();
+    }, { threshold: 0.25 });
+    if (rowRef.current) observer.observe(rowRef.current);
+    document.addEventListener("visibilitychange", markVisibleAsRead);
+    return () => {
+      observer.disconnect();
+      document.removeEventListener("visibilitychange", markVisibleAsRead);
+    };
+  }, [message.id, onRead, outgoing, deletedForEveryone]);
+
+  useEffect(() => {
+    const closeOnOutsideClick = (event) => {
+      if (menuRef.current && !menuRef.current.contains(event.target)) {
+        setMenuOpen(false);
+        setReactionPickerOpen(false);
+      }
+    };
+    document.addEventListener("pointerdown", closeOnOutsideClick);
+    return () => document.removeEventListener("pointerdown", closeOnOutsideClick);
+  }, []);
+  const receiptTimes = message.delivery_status === "read"
+    ? Object.values(message.read_timestamps || {})
+    : Object.values(message.delivered_timestamps || {});
+  const latestReceiptTime = receiptTimes.filter(Boolean).sort((left, right) => new Date(left) - new Date(right)).at(-1);
+  const receiptTitle = message.delivery_status === "sending"
+    ? "Sending"
+    : message.delivery_status === "failed"
+      ? "Failed to send"
+      : message.delivery_status === "read"
+        ? `Read${latestReceiptTime ? ` at ${messageTime(latestReceiptTime)} IST` : ""}`
+        : message.delivery_status === "delivered"
+          ? `Delivered${latestReceiptTime ? ` at ${messageTime(latestReceiptTime)} IST` : ""}`
+          : "Sent";
+  const statusIcon = message.delivery_status === "sending"
+    ? <Clock3 size={13} className="receipt pending" aria-label="Sending" />
+    : message.delivery_status === "failed"
+      ? <AlertCircle size={13} className="receipt failed" aria-label="Failed to send" />
+      : message.delivery_status === "read"
+    ? <CheckCheck size={14} className="receipt read" />
+    : message.delivery_status === "delivered"
+      ? <CheckCheck size={14} className="receipt" />
+      : <Check size={14} className="receipt" />;
+  const reactions = (message.reactions || []).reduce((groups, reaction) => {
+    const group = groups.find((item) => item.emoji === reaction.emoji);
+    if (group) group.users.push(reaction.user_id);
+    else groups.push({ emoji: reaction.emoji, users: [reaction.user_id] });
+    return groups;
+  }, []);
+  return (
+    <article ref={rowRef} className={`message-row ${outgoing ? "mine" : "theirs"}`}>
+      {!outgoing && isGroup && <Avatar person={message.sender} className="sender-avatar" />}
+      <div className={`message ${outgoing ? "outgoing" : "incoming"} ${deletedForEveryone ? "deleted-message" : ""}`} onContextMenu={(event) => { event.preventDefault(); if (!deletedForEveryone) setMenuOpen(true); }}>
+        {isGroup && <span className="sender-name">{message.sender?.full_name || (outgoing ? currentUser.full_name : "Unavailable user")}</span>}
+        {!deletedForEveryone && message.reply_preview && (
+          <div className="reply-preview">
+            <strong>{message.reply_preview.sender_name || "Message"}</strong>
+            <span>{message.reply_preview.content || "Attachment"}</span>
+          </div>
+        )}
+        {deletedForEveryone
+          ? <p>This message was deleted.</p>
+          : message.message_type === "attachment"
+          ? <AttachmentPreview attachment={message.attachment} />
+          : <p>{message.content}</p>}
+        <div className="message-meta">
+          {!deletedForEveryone && message.is_edited && <small title={`Edited at ${messageTime(message.updated_at)} IST`}>edited · {messageTime(message.updated_at)}</small>}
+          <time>{messageTime(message.created_at)}</time>
+          {outgoing && !deletedForEveryone && <span className="receipt-wrap" title={receiptTitle} aria-label={receiptTitle}>{statusIcon}</span>}
+        </div>
+        {!deletedForEveryone && reactions.length > 0 && (
+          <div className="message-reactions" aria-label="Message reactions">
+            {reactions.map((reaction) => {
+              const names = reaction.users.map((id) => id === currentUser.id
+                ? "You"
+                : participants.find((person) => person.id === id)?.full_name || "Unavailable user");
+              return (
+                <button
+                  type="button"
+                  key={reaction.emoji}
+                  className={reaction.users.includes(currentUser.id) ? "reaction-chip mine" : "reaction-chip"}
+                  title={names.join(", ")}
+                  aria-label={`${reaction.emoji}, ${reaction.users.length} reactions: ${names.join(", ")}`}
+                  onClick={() => onReact(message, reaction.emoji)}
+                >
+                  {reaction.emoji}<span>{reaction.users.length}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+        {!deletedForEveryone && (
+          <div className="message-actions" ref={menuRef}>
+            <button type="button" title="Reply" aria-label="Reply to message" onClick={() => onReply(message)}><Reply size={15} /></button>
+            <button type="button" title="Add reaction" aria-label="Add reaction" onClick={() => setReactionPickerOpen((open) => !open)}><SmilePlus size={15} /></button>
+            <button type="button" title="More actions" aria-label="More message actions" onClick={() => setMenuOpen((open) => !open)}><MoreHorizontal size={16} /></button>
+            {reactionPickerOpen && <ReactionPicker onSelect={(emoji) => { onReact(message, emoji); setReactionPickerOpen(false); }} />}
+            {menuOpen && (
+              <div className="message-menu">
+                <button type="button" onClick={() => { onReply(message); setMenuOpen(false); }}><Reply size={14} /> Reply</button>
+                <button type="button" disabled title="Forwarding is not available yet"><Forward size={14} /> Forward</button>
+                {message.content && <button type="button" onClick={() => { onCopy(message); setMenuOpen(false); }}><Copy size={14} /> Copy text</button>}
+                <button type="button" onClick={() => { setReactionPickerOpen(true); setMenuOpen(false); }}><SmilePlus size={14} /> React</button>
+                <button type="button" disabled title="Pinning is not available yet"><Pin size={14} /> Pin</button>
+                {outgoing && message.message_type === "text" && <button type="button" onClick={() => { onEdit(message); setMenuOpen(false); }}><Pencil size={14} /> Edit</button>}
+                <button type="button" className="danger-action" onClick={() => { onDelete(message); setMenuOpen(false); }}><Trash2 size={14} /> Delete</button>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </article>
+  );
+}
