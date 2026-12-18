@@ -23,6 +23,7 @@ function personOf(conversation, userId) {
 function lastMessage(conversation) {
   const message = conversation.latest_message;
   if (!message) return "Start a conversation";
+  if (message.message_type === "voice") return "Voice message";
   if (message.message_type === "attachment") return message.attachment?.original_filename || "Shared an attachment";
   return message.content || "Message";
 }

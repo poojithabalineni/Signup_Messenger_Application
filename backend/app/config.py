@@ -39,6 +39,11 @@ class Settings:
     otp_expire_minutes = int(os.getenv("OTP_EXPIRE_MINUTES", "10"))
     otp_resend_cooldown_seconds = int(os.getenv("OTP_RESEND_COOLDOWN_SECONDS", "30"))
 
+    # Login Rate Limiting Configuration
+    login_max_attempts = int(os.getenv("LOGIN_MAX_ATTEMPTS", "5"))
+    login_lockout_seconds = int(os.getenv("LOGIN_LOCKOUT_SECONDS", "900"))
+    login_attempt_window_seconds = int(os.getenv("LOGIN_ATTEMPT_WINDOW_SECONDS", "900"))
+
 
 settings = Settings()
 settings.upload_dir.mkdir(parents=True, exist_ok=True)

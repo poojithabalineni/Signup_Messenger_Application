@@ -4,10 +4,11 @@ from fastapi.middleware.cors import CORSMiddleware
 from jose import JWTError, jwt
 from sqlalchemy import select
 
+from app.background_tasks import start_background_jobs, stop_background_jobs
 from app.config import settings
 from app.database import AsyncSessionLocal, close_db, connect_db
 from app.models import Conversation, Message, User
-from app.routers import attachments, auth, contacts, conversations, groups, health, messages, notifications, users
+from app.routers import attachments, auth, blocks, contacts, conversations, groups, health, messages, notifications, scheduled_messages, users
 from app.routers.attachments import message_attachments_router
 from app.routers.messages import create_message
 from app.utils import parse_uuid
@@ -42,10 +43,12 @@ app.add_middleware(
 @app.on_event("startup")
 async def startup():
     await connect_db()
+    start_background_jobs()
 
 
 @app.on_event("shutdown")
 async def shutdown():
+    await stop_background_jobs()
     await close_db()
 
 
@@ -58,6 +61,8 @@ app.include_router(message_attachments_router)
 app.include_router(groups.router)
 app.include_router(contacts.router)
 app.include_router(notifications.router)
+app.include_router(scheduled_messages.router)
+app.include_router(blocks.router)
 app.include_router(health.router)
 
 

@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
-import { Download, FileText, Image, Link2, Users, X } from "lucide-react";
+import { Ban, Download, FileText, Image, Link2, ShieldCheck, Timer, Users, X } from "lucide-react";
 import Avatar from "./Avatar";
 import api from "../api";
+import DisappearingMessagesDialog, { formatDisappearingLabel } from "./DisappearingMessagesDialog";
 
 function formatSize(bytes = 0) {
   if (bytes < 1024) return `${bytes} B`;
@@ -28,10 +29,13 @@ async function downloadFile(attachment) {
   URL.revokeObjectURL(url);
 }
 
-export default function ProfilePanel({ conversation, person, isOpen, onClose }) {
+export default function ProfilePanel({ conversation, person, isOpen, onClose, onConversationUpdated, onBlockChanged }) {
   const [attachments, setAttachments] = useState([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [disappearingOpen, setDisappearingOpen] = useState(false);
+  const [blockConfirmOpen, setBlockConfirmOpen] = useState(false);
+  const [blockBusy, setBlockBusy] = useState(false);
   const isGroup = (conversation?.conversation_type || conversation?.type) === "group";
   const members = conversation?.participant_details || [];
 
@@ -79,6 +83,56 @@ export default function ProfilePanel({ conversation, person, isOpen, onClose }) 
             {person?.last_seen && person.status !== "online" && <small>Last seen {new Date(person.last_seen).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })} IST</small>}
           </section>
         )}
+        <section className="profile-section privacy-section">
+          <h3>Disappearing messages</h3>
+          <div className="disappearing-summary-row">
+            <span>
+              <Timer size={15} />
+              <b>{formatDisappearingLabel(conversation?.disappearing_duration_seconds)}</b>
+            </span>
+            <button type="button" className="secondary-button" onClick={() => setDisappearingOpen(true)}>
+              Configure
+            </button>
+          </div>
+          <small className="privacy-subnote">
+            Off by default. New messages expire for {isGroup ? "all group members" : "both participants"} when enabled.
+          </small>
+        </section>
+        {!isGroup && person && (
+          <section className="profile-section privacy-section">
+            <h3>Privacy & blocking</h3>
+            {conversation?.is_blocked_by_me ? (
+              <button
+                type="button"
+                className="secondary-button block-action-btn"
+                disabled={blockBusy}
+                onClick={async () => {
+                  setBlockBusy(true);
+                  setError("");
+                  try {
+                    await api.delete(`/blocks/${person.id}`);
+                    onBlockChanged?.({ is_blocked_by_me: false });
+                  } catch {
+                    setError("Could not unblock user.");
+                  } finally {
+                    setBlockBusy(false);
+                  }
+                }}
+              >
+                <ShieldCheck size={15} /> {blockBusy ? "Unblocking…" : `Unblock ${person.full_name || person.username}`}
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="secondary-button danger-action block-action-btn"
+                disabled={blockBusy}
+                onClick={() => setBlockConfirmOpen(true)}
+              >
+                <Ban size={15} /> Block {person.full_name || person.username}
+              </button>
+            )}
+          </section>
+        )}
         <section className="profile-section shared-section">
           <h3>Shared files <span>{attachments.length}</span></h3>
           {loading && <div className="skeleton-list"><i /><i /><i /></div>}
@@ -93,6 +147,54 @@ export default function ProfilePanel({ conversation, person, isOpen, onClose }) 
           {!loading && !error && attachments.length === 0 && <div className="shared-empty"><Link2 size={17} /><span>No files shared yet</span></div>}
         </section>
       </aside>
+      {disappearingOpen && conversation && (
+        <DisappearingMessagesDialog
+          conversation={conversation}
+          onClose={() => setDisappearingOpen(false)}
+          onUpdated={(data) => onConversationUpdated?.(data)}
+        />
+      )}
+      {blockConfirmOpen && person && (
+        <div className="modal-backdrop" role="presentation" onClick={blockBusy ? undefined : () => setBlockConfirmOpen(false)}>
+          <section className="group-modal" role="dialog" aria-modal="true" aria-labelledby="block-confirm-title" onClick={(e) => e.stopPropagation()}>
+            <header>
+              <div>
+                <span className="eyebrow">CONFIRM ACTION</span>
+                <h2 id="block-confirm-title">Block {person.full_name || person.username}?</h2>
+              </div>
+              <button type="button" className="icon-button" disabled={blockBusy} onClick={() => setBlockConfirmOpen(false)} aria-label="Close confirmation">
+                <X size={18} />
+              </button>
+            </header>
+            <p className="disappearing-note">
+              Blocked users cannot send you messages or start new chats with you. Existing conversation history will be preserved.
+            </p>
+            <footer>
+              <button type="button" className="secondary-button" disabled={blockBusy} onClick={() => setBlockConfirmOpen(false)}>Cancel</button>
+              <button
+                type="button"
+                className="primary-button danger-btn"
+                disabled={blockBusy}
+                onClick={async () => {
+                  setBlockBusy(true);
+                  setError("");
+                  try {
+                    await api.post(`/blocks/${person.id}`);
+                    onBlockChanged?.({ is_blocked_by_me: true });
+                    setBlockConfirmOpen(false);
+                  } catch {
+                    setError("Could not block user.");
+                  } finally {
+                    setBlockBusy(false);
+                  }
+                }}
+              >
+                {blockBusy ? "Blocking…" : "Block user"}
+              </button>
+            </footer>
+          </section>
+        </div>
+      )}
     </>
   );
 }

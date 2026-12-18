@@ -1,10 +1,11 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.database import get_db
 from app.models import Attachment, Conversation, Message, User
+from app.routers.blocks import ensure_not_blocked_in_conversation
 from app.routers.conversations import is_member
 from app.schemas import MessageCreate, MessageDeleteRequest, MessageReactionCreate, MessageUpdate
 from app.security import get_current_user
@@ -55,6 +56,7 @@ def message_response(message: Message) -> dict:
         ],
         "read_timestamps": {str(uid): ts for uid, ts in (message.read_timestamps or {}).items()},
         "delivered_timestamps": {str(uid): ts for uid, ts in (message.delivered_timestamps or {}).items()},
+        "expires_at": message.expires_at,
     }
 
 
@@ -89,6 +91,8 @@ async def detailed_message_response(db: AsyncSession, message: Message, viewer_i
                 "original_filename": attachment.original_filename,
                 "file_size": attachment.file_size,
                 "mime_type": attachment.mime_type,
+                "is_voice_message": bool(attachment.is_voice_message),
+                "duration_seconds": attachment.duration_seconds,
                 "download_url": f"/api/attachments/{attachment_id}/download",
             }
             if attachment and not attachment.deleted_at
@@ -150,6 +154,7 @@ async def create_message(
     now_iso = now.isoformat()
     conversation_id = conversation.id
     sender_id = sender.id
+    await ensure_not_blocked_in_conversation(db, conversation, sender_id)
 
     if reply_to:
         reply_uuid = parse_uuid(reply_to, "reply_to")
@@ -176,6 +181,10 @@ async def create_message(
         if str(participant) != sender_id and str(participant) in connected
     )
 
+    expires_at = None
+    if conversation.disappearing_duration_seconds and conversation.disappearing_duration_seconds > 0 and message_type != "system":
+        expires_at = now + timedelta(seconds=conversation.disappearing_duration_seconds)
+
     msg = Message(
         conversation_id=conversation_id,
         sender_id=sender_id,
@@ -193,6 +202,7 @@ async def create_message(
         reactions=[],
         read_timestamps={},
         delivered_timestamps={pid: now_iso for pid in delivered_to},
+        expires_at=expires_at,
         created_at=now,
         updated_at=now,
     )
@@ -258,7 +268,11 @@ async def message_history(
     db: AsyncSession = Depends(get_db),
 ):
     conversation = await is_member(db, conversation_id, user)
-    stmt = select(Message).where(Message.conversation_id == conversation.id)
+    now = datetime.now(timezone.utc)
+    stmt = select(Message).where(
+        Message.conversation_id == conversation.id,
+        or_(Message.expires_at.is_(None), Message.expires_at > now),
+    )
     if before:
         try:
             before_dt = datetime.fromisoformat(before.replace("Z", "+00:00"))

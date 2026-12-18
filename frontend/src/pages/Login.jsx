@@ -20,7 +20,14 @@ export default function Login({ onLogin }) {
   const [form, setForm] = useState({ email_or_username: "", password: "" });
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
-  const [registered, setRegistered] = useState(Boolean(location.state?.registered));
+  const [registered, setRegistered] = useState(
+    Boolean(location.state?.registered || location.state?.passwordReset || location.state?.accountRecovered)
+  );
+  const statusMessage = location.state?.passwordReset
+    ? "Password reset successfully. You can sign in with your new password."
+    : location.state?.accountRecovered
+      ? "Account recovered successfully. You can sign in now."
+      : "Account created successfully. You can sign in now.";
 
   const submit = async (event) => {
     event.preventDefault();
@@ -81,7 +88,7 @@ export default function Login({ onLogin }) {
         >
           <div className="flex items-center gap-2.5">
             <CheckCircle2 size={18} className="shrink-0 text-emerald-400" />
-            <span>Account created successfully. You can sign in now.</span>
+            <span>{statusMessage}</span>
           </div>
           <button
             type="button"
@@ -133,6 +140,21 @@ export default function Login({ onLogin }) {
           showStrength={false}
           required
         />
+
+        <div className="flex items-center justify-between text-xs">
+          <Link
+            to="/forgot-password"
+            className="font-medium text-sky-400 transition-colors hover:text-sky-300"
+          >
+            Forgot password?
+          </Link>
+          <Link
+            to="/account-recovery"
+            className="font-medium text-slate-400 transition-colors hover:text-sky-300"
+          >
+            Account recovery
+          </Link>
+        </div>
 
         <button
           type="submit"

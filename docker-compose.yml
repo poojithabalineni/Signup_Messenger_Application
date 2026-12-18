@@ -1,13 +1,17 @@
 services:
-  mongo:
-    image: mongo:7
+  postgres:
+    image: postgres:17-alpine
     restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: ${POSTGRES_DB:-lan_messenger}
     ports:
-      - "127.0.0.1:${MONGO_HOST_PORT:-27017}:27017"
+      - "127.0.0.1:${POSTGRES_HOST_PORT:-5432}:5432"
     volumes:
-      - mongo_data:/data/db
+      - postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-lan_messenger}"]
       interval: 10s
       timeout: 5s
       retries: 10
@@ -20,15 +24,14 @@ services:
     env_file:
       - .env
     environment:
-      MONGO_URL: mongodb://mongo:27017
-      MONGO_DB: ${MONGO_DB:-lan_messenger}
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-lan_messenger}
       UPLOAD_DIR: /app/uploads
     ports:
       - "${API_HOST_PORT:-8000}:8000"
     volumes:
       - ./backend/uploads:/app/uploads
     depends_on:
-      mongo:
+      postgres:
         condition: service_healthy
     healthcheck:
       test:
@@ -58,5 +61,5 @@ services:
       start_period: 5s
 
 volumes:
-  mongo_data:
+  postgres_data:
 

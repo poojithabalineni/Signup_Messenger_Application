@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Download, FileText } from "lucide-react";
 import api from "../api";
+import VoiceMessagePlayer from "./VoiceMessagePlayer";
 
 function formatSize(bytes = 0) {
   if (bytes < 1024) return `${bytes} B`;
@@ -32,6 +33,7 @@ export default function AttachmentPreview({ attachment }) {
   }, [attachment?.id]);
 
   if (!attachment) return <p className="attachment-error">Attachment details unavailable</p>;
+  if (attachment.is_voice_message) return <VoiceMessagePlayer attachment={attachment} />;
   if (loadError) return <p className="attachment-error">{loadError}</p>;
   if (!url) return <p className="attachment-loading">Loading {attachment.original_filename || "attachment"}…</p>;
   if (attachment.mime_type?.startsWith("image/")) {

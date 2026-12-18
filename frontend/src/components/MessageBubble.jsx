@@ -3,6 +3,7 @@ import { AlertCircle, Check, CheckCheck, Clock3, Copy, Forward, MoreHorizontal, 
 import Avatar from "./Avatar";
 import AttachmentPreview from "./AttachmentPreview";
 import ReactionPicker from "./ReactionPicker";
+import VoiceMessagePlayer from "./VoiceMessagePlayer";
 
 function messageTime(value) {
   if (!value) return "";
@@ -12,6 +13,16 @@ function messageTime(value) {
     minute: "2-digit",
     hour12: true,
   }).format(new Date(value));
+}
+
+function formatRemaining(expiresAt) {
+  if (!expiresAt) return "";
+  const diffSec = Math.max(0, Math.floor((new Date(expiresAt).getTime() - Date.now()) / 1000));
+  if (diffSec === 0) return "Expiring…";
+  if (diffSec < 60) return `${diffSec}s`;
+  if (diffSec < 3600) return `${Math.ceil(diffSec / 60)}m`;
+  if (diffSec < 86400) return `${Math.ceil(diffSec / 3600)}h`;
+  return `${Math.ceil(diffSec / 86400)}d`;
 }
 
 export default function MessageBubble({ message, outgoing, isGroup, currentUser, participants = [], onReply, onEdit, onDelete, onCopy, onReact, onRead }) {
@@ -38,7 +49,14 @@ export default function MessageBubble({ message, outgoing, isGroup, currentUser,
     }, { threshold: 0.25 });
     if (rowRef.current) observer.observe(rowRef.current);
     document.addEventListener("visibilitychange", markVisibleAsRead);
-    return () => {
+    if (message.message_type === "system") {
+    return (
+      <div className="system-message-row" role="status">
+        <span className="system-message-pill">{message.content}</span>
+      </div>
+    );
+  }
+  return () => {
       observer.disconnect();
       document.removeEventListener("visibilitychange", markVisibleAsRead);
     };
@@ -52,7 +70,14 @@ export default function MessageBubble({ message, outgoing, isGroup, currentUser,
       }
     };
     document.addEventListener("pointerdown", closeOnOutsideClick);
-    return () => document.removeEventListener("pointerdown", closeOnOutsideClick);
+    if (message.message_type === "system") {
+    return (
+      <div className="system-message-row" role="status">
+        <span className="system-message-pill">{message.content}</span>
+      </div>
+    );
+  }
+  return () => document.removeEventListener("pointerdown", closeOnOutsideClick);
   }, []);
   const receiptTimes = message.delivery_status === "read"
     ? Object.values(message.read_timestamps || {})
@@ -82,6 +107,13 @@ export default function MessageBubble({ message, outgoing, isGroup, currentUser,
     else groups.push({ emoji: reaction.emoji, users: [reaction.user_id] });
     return groups;
   }, []);
+  if (message.message_type === "system") {
+    return (
+      <div className="system-message-row" role="status">
+        <span className="system-message-pill">{message.content}</span>
+      </div>
+    );
+  }
   return (
     <article ref={rowRef} className={`message-row ${outgoing ? "mine" : "theirs"}`}>
       {!outgoing && isGroup && <Avatar person={message.sender} className="sender-avatar" />}
@@ -95,10 +127,17 @@ export default function MessageBubble({ message, outgoing, isGroup, currentUser,
         )}
         {deletedForEveryone
           ? <p>This message was deleted.</p>
+          : (message.message_type === "voice" || message.attachment?.is_voice_message)
+          ? <VoiceMessagePlayer attachment={message.attachment} outgoing={outgoing} />
           : message.message_type === "attachment"
           ? <AttachmentPreview attachment={message.attachment} />
           : <p>{message.content}</p>}
         <div className="message-meta">
+          {!deletedForEveryone && message.expires_at && (
+            <small className="disappearing-badge" title={`Expires at ${messageTime(message.expires_at)} IST`}>
+              ⏳ {formatRemaining(message.expires_at)}
+            </small>
+          )}
           {!deletedForEveryone && message.is_edited && <small title={`Edited at ${messageTime(message.updated_at)} IST`}>edited · {messageTime(message.updated_at)}</small>}
           <time>{messageTime(message.created_at)}</time>
           {outgoing && !deletedForEveryone && <span className="receipt-wrap" title={receiptTitle} aria-label={receiptTitle}>{statusIcon}</span>}
@@ -109,7 +148,14 @@ export default function MessageBubble({ message, outgoing, isGroup, currentUser,
               const names = reaction.users.map((id) => id === currentUser.id
                 ? "You"
                 : participants.find((person) => person.id === id)?.full_name || "Unavailable user");
-              return (
+              if (message.message_type === "system") {
+    return (
+      <div className="system-message-row" role="status">
+        <span className="system-message-pill">{message.content}</span>
+      </div>
+    );
+  }
+  return (
                 <button
                   type="button"
                   key={reaction.emoji}

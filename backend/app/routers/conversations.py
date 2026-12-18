@@ -5,9 +5,11 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.database import get_db
 from app.models import Attachment, Conversation, Message, User
-from app.schemas import ConversationCreate
+from app.routers.blocks import get_block_status
+from app.schemas import ConversationCreate, DisappearingMessagesUpdate
 from app.security import get_current_user
 from app.utils import parse_uuid, public_user
+from app.websocket_manager import manager
 
 router = APIRouter(prefix="/api/conversations", tags=["CONVERSATIONS"])
 
@@ -49,9 +51,12 @@ async def conversation_response(db: AsyncSession, conversation: Conversation, cu
         )
     ).scalars().all()
 
+    now = datetime.now(timezone.utc)
     latest = None
     unread_count = 0
     for msg in msg_rows:
+        if msg.expires_at and msg.expires_at <= now:
+            continue
         deleted_for_everyone = bool(msg.is_deleted_for_everyone or msg.is_deleted)
         deleted_for_me = current_user_id in [str(x) for x in (msg.deleted_for_user_ids or [])]
         if latest is None and (deleted_for_everyone or not deleted_for_me):
@@ -90,6 +95,11 @@ async def conversation_response(db: AsyncSession, conversation: Conversation, cu
                 else None
             )
 
+    is_blocked_by_me = False
+    has_blocked_me = False
+    if conversation_type == "private" and other_participant:
+        is_blocked_by_me, has_blocked_me = await get_block_status(db, current_user_id, other_participant["id"])
+
     return {
         "id": conversation.id,
         "conversation_type": conversation_type,
@@ -103,6 +113,11 @@ async def conversation_response(db: AsyncSession, conversation: Conversation, cu
         "last_message_at": latest_message["created_at"] if latest_message else None,
         "unread_count": unread_count,
         "is_archived": current_user_id in [str(item) for item in (conversation.archived_by or [])],
+        "is_blocked_by_me": is_blocked_by_me,
+        "has_blocked_me": has_blocked_me,
+        "disappearing_duration_seconds": conversation.disappearing_duration_seconds,
+        "disappearing_updated_by": conversation.disappearing_updated_by,
+        "disappearing_updated_at": conversation.disappearing_updated_at,
         "created_at": conversation.created_at,
         "updated_at": conversation.updated_at,
     }
@@ -142,6 +157,16 @@ async def create_conversation(
     ).scalar_one_or_none()
     if existing:
         return await conversation_response(db, existing, user.id)
+
+    is_blocked_by_me, has_blocked_me = await get_block_status(db, user.id, participant.id)
+    if is_blocked_by_me or has_blocked_me:
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "code": "USER_BLOCKED",
+                "message": "Cannot start a new conversation while either user is blocked.",
+            },
+        )
 
     now = datetime.now(timezone.utc)
     conv = Conversation(
@@ -244,3 +269,88 @@ async def hide_conversation(
         conversation.hidden_by = [*hidden, user.id]
         await db.commit()
     return {"message": "Conversation hidden", "conversation_id": conversation_id}
+
+
+def _format_disappearing_duration(seconds: int) -> str:
+    if seconds % 86400 == 0:
+        days = seconds // 86400
+        return f"{days} day{'s' if days != 1 else ''}"
+    if seconds % 3600 == 0:
+        hours = seconds // 3600
+        return f"{hours} hour{'s' if hours != 1 else ''}"
+    mins = max(1, seconds // 60)
+    return f"{mins} minute{'s' if mins != 1 else ''}"
+
+
+@router.put("/{conversation_id}/disappearing-messages", summary="Configure disappearing messages for a conversation")
+async def update_disappearing_messages(
+    conversation_id: str,
+    payload: DisappearingMessagesUpdate,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    conversation = await is_member(db, conversation_id, user)
+    duration = payload.duration_seconds if payload.duration_seconds and payload.duration_seconds > 0 else None
+    now = datetime.now(timezone.utc)
+
+    conversation.disappearing_duration_seconds = duration
+    conversation.disappearing_updated_by = user.id
+    conversation.disappearing_updated_at = now
+    conversation.updated_at = now
+
+    actor_name = user.full_name or user.username or "Someone"
+    scope_note = (
+        "all participants in this group"
+        if conversation.conversation_type == "group"
+        else "both participants in this conversation"
+    )
+    if duration:
+        label = _format_disappearing_duration(duration)
+        notice_text = (
+            f"{actor_name} turned on disappearing messages ({label}). "
+            f"New messages will expire after {label} for {scope_note}."
+        )
+    else:
+        notice_text = f"{actor_name} turned off disappearing messages for {scope_note}."
+
+    system_msg = Message(
+        conversation_id=conversation.id,
+        sender_id=user.id,
+        message_type="system",
+        content=notice_text,
+        read_by=[user.id],
+        delivered_to=[str(p) for p in (conversation.participants or [])],
+        created_at=now,
+        updated_at=now,
+    )
+    db.add(system_msg)
+    await db.flush()
+    conversation.last_message_id = system_msg.id
+    conversation.last_message_at = now
+    await db.commit()
+    await db.refresh(system_msg)
+
+    from app.routers.messages import detailed_message_response
+
+    msg_payload = await detailed_message_response(db, system_msg)
+    await manager.broadcast(
+        conversation.id,
+        {
+            "event": "conversation.disappearing_updated",
+            "data": {
+                "conversation_id": conversation.id,
+                "disappearing_duration_seconds": duration,
+                "updated_by": user.id,
+                "updated_at": now.isoformat(),
+            },
+        },
+    )
+    await manager.broadcast(conversation.id, {"event": "message.received", "data": msg_payload})
+
+    return {
+        "conversation_id": conversation.id,
+        "disappearing_duration_seconds": duration,
+        "updated_by": user.id,
+        "updated_at": now,
+        "system_message": msg_payload,
+    }

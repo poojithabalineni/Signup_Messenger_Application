@@ -13,7 +13,7 @@ from starlette.concurrency import run_in_threadpool
 
 from app.config import settings
 from app.database import get_db
-from app.models import ProfilePicture, RefreshToken, User
+from app.models import AccountRecoveryCode, ProfilePicture, RefreshToken, User
 from app.routers.attachments import (
     ALLOWED_FILE_TYPES,
     CANONICAL_MIME_TYPES,
@@ -286,3 +286,43 @@ async def delete_account(
     await db.execute(delete(User).where(User.id == user.id))
     await db.commit()
     return {"message": "Account deleted successfully"}
+
+
+@router.get("/me/recovery-codes/status", summary="Get remaining unused backup recovery codes count")
+async def recovery_codes_status(
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    rows = (
+        await db.execute(
+            select(AccountRecoveryCode).where(
+                AccountRecoveryCode.user_id == user.id,
+                AccountRecoveryCode.used_at.is_(None),
+            )
+        )
+    ).scalars().all()
+    return {"remaining_count": len(rows)}
+
+
+@router.post("/me/recovery-codes/regenerate", summary="Generate new one-time backup recovery codes")
+async def regenerate_recovery_codes(
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    await db.execute(delete(AccountRecoveryCode).where(AccountRecoveryCode.user_id == user.id))
+    now = datetime.now(timezone.utc)
+    codes = []
+    alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+    for _ in range(8):
+        part1 = "".join(secrets.choice(alphabet) for _ in range(4))
+        part2 = "".join(secrets.choice(alphabet) for _ in range(4))
+        code = f"{part1}-{part2}"
+        codes.append(code)
+        code_hash = hashlib.sha256(f"{user.id}:{code}".encode("utf-8")).hexdigest()
+        db.add(AccountRecoveryCode(user_id=user.id, code_hash=code_hash, created_at=now))
+    await db.commit()
+    return {
+        "codes": codes,
+        "remaining_count": len(codes),
+        "message": "Save these recovery codes in a safe place. Each code can only be used once.",
+    }

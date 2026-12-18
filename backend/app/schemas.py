@@ -171,7 +171,7 @@ class ConversationResponse(BaseModel):
 
 class MessageCreate(BaseModel):
     conversation_id: str
-    message_type: str = Field(default="text", pattern=r"^(text|attachment)$")
+    message_type: str = Field(default="text", pattern=r"^(text|attachment|voice)$")
     content: Optional[str] = Field(default=None, max_length=10000)
     reply_to: Optional[str] = None
     attachment_id: Optional[str] = None
@@ -208,3 +208,114 @@ class GroupUpdate(BaseModel):
 
 class MemberRequest(BaseModel):
     user_id: str
+
+
+class ForgotPasswordRequest(BaseModel):
+    email: EmailStr
+
+
+class ForgotPasswordVerifyOTPRequest(BaseModel):
+    email: EmailStr
+    otp: str = Field(min_length=6, max_length=6, pattern=r"^\d{6}$")
+
+
+class ResetPasswordRequest(BaseModel):
+    email: EmailStr
+    reset_token: str = Field(min_length=16)
+    new_password: str = Field(min_length=8, max_length=128)
+    confirm_password: str
+
+    @field_validator("new_password")
+    @classmethod
+    def strong_password(cls, value: str) -> str:
+        return _validate_strong_password(value)
+
+    @model_validator(mode="after")
+    def passwords_match(self):
+        if self.new_password != self.confirm_password:
+            raise ValueError("confirm_password must match new_password")
+        return self
+
+
+class RecoveryInitiateRequest(BaseModel):
+    identifier: str = Field(min_length=1, max_length=255)
+
+
+class RecoveryVerifyRequest(BaseModel):
+    recovery_id: str = Field(min_length=10)
+    email_code: str = Field(min_length=6, max_length=6, pattern=r"^\d{6}$")
+    security_answer: Optional[str] = Field(default=None, max_length=255)
+    recovery_code: Optional[str] = Field(default=None, max_length=32)
+
+    @model_validator(mode="after")
+    def has_second_factor(self):
+        if not (self.security_answer and self.security_answer.strip()) and not (self.recovery_code and self.recovery_code.strip()):
+            raise ValueError("Please provide either your security answer or a backup recovery code")
+        return self
+
+
+class RecoveryCompleteRequest(BaseModel):
+    recovery_token: str = Field(min_length=16)
+    new_password: Optional[str] = Field(default=None, min_length=8, max_length=128)
+    confirm_password: Optional[str] = None
+    unlock_only: bool = False
+
+    @model_validator(mode="after")
+    def validate_password_choice(self):
+        if not self.unlock_only:
+            if not self.new_password:
+                raise ValueError("new_password is required unless unlock_only is true")
+            _validate_strong_password(self.new_password)
+            if self.new_password != self.confirm_password:
+                raise ValueError("confirm_password must match new_password")
+        return self
+
+
+class DisappearingMessagesUpdate(BaseModel):
+    duration_seconds: Optional[int] = Field(default=None, ge=0, le=31536000)
+    custom_value: Optional[int] = Field(default=None, ge=1, le=36500)
+    custom_unit: Optional[Literal["minutes", "hours", "days"]] = None
+
+    @model_validator(mode="after")
+    def resolve_duration(self):
+        if self.custom_value is not None and self.custom_unit is not None:
+            multipliers = {"minutes": 60, "hours": 3600, "days": 86400}
+            computed = self.custom_value * multipliers[self.custom_unit]
+            if computed < 60 or computed > 31536000:
+                raise ValueError("Custom disappearing duration must be between 1 minute and 365 days")
+            self.duration_seconds = computed
+        elif self.duration_seconds is not None and self.duration_seconds > 0 and self.duration_seconds < 60:
+            raise ValueError("Disappearing message duration must be at least 60 seconds (1 minute) or 0 to turn off")
+        return self
+
+
+class ScheduledMessageCreate(BaseModel):
+    conversation_id: str
+    content: str = Field(min_length=1, max_length=10000)
+    scheduled_for: datetime
+    timezone_name: str = Field(default="Asia/Kolkata", min_length=1, max_length=64)
+    reply_to: Optional[str] = None
+
+    @field_validator("content")
+    @classmethod
+    def non_blank_content(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Scheduled message content cannot be blank")
+        return cleaned
+
+
+class ScheduledMessageUpdate(BaseModel):
+    content: Optional[str] = Field(default=None, min_length=1, max_length=10000)
+    scheduled_for: Optional[datetime] = None
+    timezone_name: Optional[str] = Field(default=None, min_length=1, max_length=64)
+
+    @field_validator("content")
+    @classmethod
+    def non_blank_content(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Scheduled message content cannot be blank")
+        return cleaned

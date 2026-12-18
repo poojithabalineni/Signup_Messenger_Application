@@ -2,21 +2,35 @@ import hashlib
 import re
 import secrets
 from datetime import datetime, timedelta, timezone
-from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import func, or_, select
+from typing import Optional
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import settings
 from app.database import get_db
-from app.email_service import send_otp_email
-from app.models import EmailOTP, User
+from app.email_service import send_account_recovery_email, send_otp_email, send_password_reset_email
+from app.models import (
+    AccountRecoveryCode,
+    AccountRecoveryRequest,
+    EmailOTP,
+    LoginAttempt,
+    PasswordResetToken,
+    User,
+)
 from app.schemas import (
     AuthResponse,
+    ForgotPasswordRequest,
+    ForgotPasswordVerifyOTPRequest,
     LoginRequest,
     LogoutRequest,
     OTPResponse,
+    RecoveryCompleteRequest,
+    RecoveryInitiateRequest,
+    RecoveryVerifyRequest,
     RefreshRequest,
     RegisterRequest,
     RegisterResponse,
+    ResetPasswordRequest,
     SendOTPRequest,
     UsernameCheckResponse,
     VerifyOTPRequest,
@@ -26,6 +40,7 @@ from app.security import (
     create_refresh_token,
     get_current_user,
     hash_password,
+    revoke_all_user_refresh_tokens,
     revoke_refresh_token,
     validate_refresh_token,
     verify_password,
@@ -238,10 +253,96 @@ async def register(payload: RegisterRequest, db: AsyncSession = Depends(get_db))
     }
 
 
+def _client_ip(request: Optional[Request]) -> str:
+    if not request:
+        return "unknown"
+    forwarded = request.headers.get("x-forwarded-for")
+    if forwarded:
+        return forwarded.split(",")[0].strip()[:64] or "unknown"
+    return (request.client.host if request.client else "unknown")[:64]
+
+
+def _format_wait_time(seconds: int) -> str:
+    if seconds >= 60:
+        mins = (seconds + 59) // 60
+        return f"{mins} minute{'s' if mins != 1 else ''}"
+    return f"{seconds} second{'s' if seconds != 1 else ''}"
+
+
+async def _check_login_rate_limit(db: AsyncSession, keys: list[str], now: datetime) -> None:
+    rows = (
+        await db.execute(select(LoginAttempt).where(LoginAttempt.attempt_key.in_(keys)))
+    ).scalars().all()
+    max_remaining = 0
+    for row in rows:
+        if row.locked_until and row.locked_until > now:
+            rem = int((row.locked_until - now).total_seconds()) + 1
+            if rem > max_remaining:
+                max_remaining = rem
+    if max_remaining > 0:
+        raise HTTPException(
+            status_code=429,
+            headers={"Retry-After": str(max_remaining)},
+            detail={
+                "code": "LOGIN_RATE_LIMITED",
+                "message": f"Too many failed login attempts. Please try again in {_format_wait_time(max_remaining)}.",
+            },
+        )
+
+
+async def _record_failed_login(db: AsyncSession, keys: list[str], now: datetime) -> Optional[int]:
+    existing_rows = (
+        await db.execute(select(LoginAttempt).where(LoginAttempt.attempt_key.in_(keys)))
+    ).scalars().all()
+    by_key = {row.attempt_key: row for row in existing_rows}
+    window = timedelta(seconds=settings.login_attempt_window_seconds)
+    lock_duration = timedelta(seconds=settings.login_lockout_seconds)
+    locked_seconds: Optional[int] = None
+
+    for key in keys:
+        row = by_key.get(key)
+        if not row:
+            row = LoginAttempt(
+                attempt_key=key,
+                failed_attempts=1,
+                first_failed_at=now,
+                locked_until=None,
+                updated_at=now,
+            )
+            db.add(row)
+        else:
+            if row.locked_until and row.locked_until <= now:
+                row.failed_attempts = 0
+                row.first_failed_at = now
+                row.locked_until = None
+            elif not row.first_failed_at or (now - row.first_failed_at) > window:
+                row.failed_attempts = 0
+                row.first_failed_at = now
+            row.failed_attempts += 1
+            row.updated_at = now
+
+        if row.failed_attempts >= settings.login_max_attempts:
+            row.locked_until = now + lock_duration
+            locked_seconds = settings.login_lockout_seconds
+
+    await db.commit()
+    return locked_seconds
+
+
+async def _clear_login_attempts(db: AsyncSession, keys: list[str]) -> None:
+    await db.execute(delete(LoginAttempt).where(LoginAttempt.attempt_key.in_(keys)))
+
+
 @router.post("/login", response_model=AuthResponse, summary="Authenticate a user")
-async def login(payload: LoginRequest, db: AsyncSession = Depends(get_db)):
+async def login(payload: LoginRequest, request: Request, db: AsyncSession = Depends(get_db)):
     """Authenticate with an email or username and issue access and refresh tokens."""
     identifier = payload.email_or_username.strip().lower()
+    now = datetime.now(timezone.utc)
+    ip_addr = _client_ip(request)
+    rate_keys = [f"id:{identifier}", f"ip:{ip_addr}"]
+
+    await _check_login_rate_limit(db, rate_keys, now)
+
     result = await db.execute(
         select(User).where(
             or_(
@@ -252,12 +353,22 @@ async def login(payload: LoginRequest, db: AsyncSession = Depends(get_db)):
     )
     user = result.scalar_one_or_none()
     if not user or not verify_password(payload.password, user.password_hash):
+        locked_for = await _record_failed_login(db, rate_keys, now)
+        if locked_for:
+            raise HTTPException(
+                status_code=429,
+                headers={"Retry-After": str(locked_for)},
+                detail={
+                    "code": "LOGIN_RATE_LIMITED",
+                    "message": f"Too many failed login attempts. Please try again in {_format_wait_time(locked_for)}.",
+                },
+            )
         raise HTTPException(
             status_code=401,
-            detail={"code": "INVALID_CREDENTIALS", "message": "Email or password is incorrect"},
+            detail={"code": "INVALID_CREDENTIALS", "message": "Invalid email/username or password"},
         )
 
-    now = datetime.now(timezone.utc)
+    await _clear_login_attempts(db, rate_keys)
     user.status = "online"
     user.last_seen = now
     await db.commit()
@@ -296,3 +407,323 @@ async def logout(
     user.last_seen = datetime.now(timezone.utc)
     await db.commit()
     return {"message": "Logged out successfully"}
+
+
+def _mask_email(email: str) -> str:
+    local, _, domain = email.partition("@")
+    if len(local) <= 2:
+        masked_local = local[0] + "*" * max(1, len(local) - 1)
+    else:
+        masked_local = local[0] + "*" * (len(local) - 2) + local[-1]
+    return f"{masked_local}@{domain}"
+
+
+@router.post("/forgot-password", summary="Request a password reset OTP")
+async def forgot_password(payload: ForgotPasswordRequest, db: AsyncSession = Depends(get_db)):
+    email = str(payload.email).lower().strip()
+    now = datetime.now(timezone.utc)
+    user = (await db.execute(select(User).where(func.lower(User.email) == email))).scalar_one_or_none()
+    if user:
+        latest = (
+            await db.execute(
+                select(PasswordResetToken)
+                .where(PasswordResetToken.email == email, PasswordResetToken.used_at.is_(None))
+                .order_by(PasswordResetToken.created_at.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if latest:
+            elapsed = (now - latest.created_at).total_seconds()
+            if elapsed < settings.otp_resend_cooldown_seconds:
+                remaining = int(settings.otp_resend_cooldown_seconds - elapsed) + 1
+                raise HTTPException(
+                    status_code=429,
+                    detail={
+                        "code": "RESET_COOLDOWN",
+                        "message": f"Please wait {remaining} seconds before requesting another reset code.",
+                    },
+                )
+
+        otp_code = f"{secrets.randbelow(1000000):06d}"
+        await send_password_reset_email(email, otp_code)
+        db.add(
+            PasswordResetToken(
+                user_id=user.id,
+                email=email,
+                otp_hash=_hash_otp(email, otp_code),
+                expires_at=now + timedelta(minutes=settings.otp_expire_minutes),
+                attempts=0,
+                created_at=now,
+            )
+        )
+        await db.commit()
+
+    return {
+        "message": "If an account with that email exists, a password reset code has been sent.",
+        "email": email,
+        "expires_in_seconds": settings.otp_expire_minutes * 60,
+        "resend_cooldown_seconds": settings.otp_resend_cooldown_seconds,
+    }
+
+
+@router.post("/forgot-password/verify-otp", summary="Verify password reset OTP")
+async def forgot_password_verify_otp(payload: ForgotPasswordVerifyOTPRequest, db: AsyncSession = Depends(get_db)):
+    email = str(payload.email).lower().strip()
+    now = datetime.now(timezone.utc)
+    record = (
+        await db.execute(
+            select(PasswordResetToken)
+            .where(PasswordResetToken.email == email, PasswordResetToken.used_at.is_(None))
+            .order_by(PasswordResetToken.created_at.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+
+    if not record:
+        raise HTTPException(
+            status_code=400,
+            detail={"code": "RESET_OTP_NOT_FOUND", "message": "No active password reset code found. Please request a new one."},
+        )
+    if record.expires_at <= now:
+        raise HTTPException(
+            status_code=400,
+            detail={"code": "RESET_OTP_EXPIRED", "message": "Password reset code has expired. Please request a new one."},
+        )
+    if record.attempts >= MAX_OTP_ATTEMPTS:
+        raise HTTPException(
+            status_code=429,
+            detail={"code": "RESET_MAX_ATTEMPTS", "message": "Too many invalid attempts. Please request a new reset code."},
+        )
+    if record.otp_hash != _hash_otp(email, payload.otp):
+        record.attempts += 1
+        await db.commit()
+        raise HTTPException(
+            status_code=400,
+            detail={"code": "INVALID_OTP", "message": "Invalid verification code. Please check and try again."},
+        )
+
+    reset_token = secrets.token_urlsafe(32)
+    record.verified_at = now
+    record.reset_token_hash = hashlib.sha256(reset_token.encode()).hexdigest()
+    await db.commit()
+    return {
+        "verified": True,
+        "reset_token": reset_token,
+        "message": "Verification code confirmed. You can now set a new password.",
+    }
+
+
+@router.post("/reset-password", summary="Reset password using verified reset token")
+async def reset_password(payload: ResetPasswordRequest, db: AsyncSession = Depends(get_db)):
+    email = str(payload.email).lower().strip()
+    now = datetime.now(timezone.utc)
+    token_hash = hashlib.sha256(payload.reset_token.encode()).hexdigest()
+
+    record = (
+        await db.execute(
+            select(PasswordResetToken).where(
+                PasswordResetToken.email == email,
+                PasswordResetToken.reset_token_hash == token_hash,
+                PasswordResetToken.verified_at.is_not(None),
+                PasswordResetToken.used_at.is_(None),
+            )
+        )
+    ).scalar_one_or_none()
+
+    if not record or record.expires_at <= now:
+        raise HTTPException(
+            status_code=400,
+            detail={"code": "INVALID_RESET_TOKEN", "message": "Reset session is invalid or expired. Please start again."},
+        )
+
+    user = (await db.execute(select(User).where(User.id == record.user_id))).scalar_one_or_none()
+    if not user:
+        raise HTTPException(status_code=404, detail={"code": "USER_NOT_FOUND", "message": "Account not found"})
+
+    user.password_hash = hash_password(payload.new_password)
+    user.updated_at = now
+    record.used_at = now
+    await revoke_all_user_refresh_tokens(db, user.id)
+    await _clear_login_attempts(db, [f"id:{user.email.lower()}", f"id:{user.username.lower()}"])
+    await db.commit()
+    return {"message": "Password reset successfully. All previous sessions have been signed out."}
+
+
+@router.post("/recovery/initiate", summary="Initiate account recovery")
+async def initiate_account_recovery(payload: RecoveryInitiateRequest, db: AsyncSession = Depends(get_db)):
+    identifier = payload.identifier.strip().lower()
+    now = datetime.now(timezone.utc)
+    user = (
+        await db.execute(
+            select(User).where(
+                or_(func.lower(User.email) == identifier, func.lower(User.username) == identifier)
+            )
+        )
+    ).scalar_one_or_none()
+
+    if not user:
+        raise HTTPException(
+            status_code=404,
+            detail={"code": "ACCOUNT_NOT_FOUND", "message": "No account matched that email or username."},
+        )
+
+    latest = (
+        await db.execute(
+            select(AccountRecoveryRequest)
+            .where(AccountRecoveryRequest.user_id == user.id, AccountRecoveryRequest.completed_at.is_(None))
+            .order_by(AccountRecoveryRequest.created_at.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if latest and (now - latest.created_at).total_seconds() < settings.otp_resend_cooldown_seconds:
+        remaining = int(settings.otp_resend_cooldown_seconds - (now - latest.created_at).total_seconds()) + 1
+        raise HTTPException(
+            status_code=429,
+            detail={"code": "RECOVERY_COOLDOWN", "message": f"Please wait {remaining} seconds before retrying."},
+        )
+
+    email_code = f"{secrets.randbelow(1000000):06d}"
+    await send_account_recovery_email(user.email, email_code)
+
+    recovery_req = AccountRecoveryRequest(
+        user_id=user.id,
+        email=user.email.lower(),
+        email_code_hash=_hash_otp(user.email, email_code),
+        status="pending",
+        attempts=0,
+        expires_at=now + timedelta(minutes=settings.otp_expire_minutes),
+        created_at=now,
+    )
+    db.add(recovery_req)
+    await db.commit()
+    await db.refresh(recovery_req)
+
+    return {
+        "recovery_id": recovery_req.id,
+        "status": recovery_req.status,
+        "email_masked": _mask_email(user.email),
+        "security_question": user.security_question,
+        "expires_in_seconds": settings.otp_expire_minutes * 60,
+        "message": f"Recovery verification code sent to {_mask_email(user.email)}.",
+    }
+
+
+@router.post("/recovery/verify", summary="Verify account recovery ownership")
+async def verify_account_recovery(payload: RecoveryVerifyRequest, db: AsyncSession = Depends(get_db)):
+    now = datetime.now(timezone.utc)
+    recovery_req = (
+        await db.execute(select(AccountRecoveryRequest).where(AccountRecoveryRequest.id == payload.recovery_id))
+    ).scalar_one_or_none()
+    if not recovery_req or recovery_req.completed_at is not None:
+        raise HTTPException(
+            status_code=400,
+            detail={"code": "RECOVERY_NOT_FOUND", "message": "Recovery session was not found or is already completed."},
+        )
+    if recovery_req.expires_at <= now:
+        raise HTTPException(
+            status_code=400,
+            detail={"code": "RECOVERY_EXPIRED", "message": "Recovery session has expired. Please start again."},
+        )
+    if recovery_req.attempts >= MAX_OTP_ATTEMPTS or recovery_req.status == "locked":
+        recovery_req.status = "locked"
+        await db.commit()
+        raise HTTPException(
+            status_code=429,
+            detail={"code": "RECOVERY_LOCKED", "message": "Too many failed recovery attempts. Please start a new recovery request."},
+        )
+
+    user = (await db.execute(select(User).where(User.id == recovery_req.user_id))).scalar_one_or_none()
+    if not user:
+        raise HTTPException(status_code=404, detail={"code": "USER_NOT_FOUND", "message": "Account not found"})
+
+    if recovery_req.email_code_hash != _hash_otp(user.email, payload.email_code):
+        recovery_req.attempts += 1
+        await db.commit()
+        raise HTTPException(
+            status_code=400,
+            detail={"code": "INVALID_EMAIL_CODE", "message": "Invalid email verification code."},
+        )
+
+    second_factor_ok = False
+    if payload.recovery_code and payload.recovery_code.strip():
+        normalized_code = payload.recovery_code.strip().upper()
+        code_hash = hashlib.sha256(f"{user.id}:{normalized_code}".encode("utf-8")).hexdigest()
+        code_row = (
+            await db.execute(
+                select(AccountRecoveryCode).where(
+                    AccountRecoveryCode.user_id == user.id,
+                    AccountRecoveryCode.code_hash == code_hash,
+                    AccountRecoveryCode.used_at.is_(None),
+                )
+            )
+        ).scalar_one_or_none()
+        if code_row:
+            code_row.used_at = now
+            second_factor_ok = True
+    elif payload.security_answer and payload.security_answer.strip() and user.security_answer_hash:
+        if verify_password(payload.security_answer.strip().lower(), user.security_answer_hash):
+            second_factor_ok = True
+
+    if not second_factor_ok:
+        recovery_req.attempts += 1
+        await db.commit()
+        raise HTTPException(
+            status_code=400,
+            detail={"code": "INVALID_RECOVERY_VERIFICATION", "message": "Security answer or backup recovery code is incorrect."},
+        )
+
+    recovery_token = secrets.token_urlsafe(32)
+    recovery_req.status = "verified"
+    recovery_req.verified_at = now
+    recovery_req.recovery_token_hash = hashlib.sha256(recovery_token.encode()).hexdigest()
+
+    # Revoke all active refresh sessions and clear login lockouts immediately upon verified recovery
+    await revoke_all_user_refresh_tokens(db, user.id)
+    await _clear_login_attempts(db, [f"id:{user.email.lower()}", f"id:{user.username.lower()}"])
+    await db.commit()
+
+    return {
+        "verified": True,
+        "status": "verified",
+        "recovery_token": recovery_token,
+        "username": user.username,
+        "email": _mask_email(user.email),
+        "message": "Ownership verified. Existing sessions have been signed out and any login lockouts cleared.",
+    }
+
+
+@router.post("/recovery/complete", summary="Complete account recovery")
+async def complete_account_recovery(payload: RecoveryCompleteRequest, db: AsyncSession = Depends(get_db)):
+    now = datetime.now(timezone.utc)
+    token_hash = hashlib.sha256(payload.recovery_token.encode()).hexdigest()
+    recovery_req = (
+        await db.execute(
+            select(AccountRecoveryRequest).where(
+                AccountRecoveryRequest.recovery_token_hash == token_hash,
+                AccountRecoveryRequest.status == "verified",
+                AccountRecoveryRequest.completed_at.is_(None),
+            )
+        )
+    ).scalar_one_or_none()
+    if not recovery_req or recovery_req.expires_at <= now:
+        raise HTTPException(
+            status_code=400,
+            detail={"code": "INVALID_RECOVERY_TOKEN", "message": "Recovery token is invalid or expired."},
+        )
+
+    user = (await db.execute(select(User).where(User.id == recovery_req.user_id))).scalar_one_or_none()
+    if not user:
+        raise HTTPException(status_code=404, detail={"code": "USER_NOT_FOUND", "message": "Account not found"})
+
+    if not payload.unlock_only and payload.new_password:
+        user.password_hash = hash_password(payload.new_password)
+        user.updated_at = now
+        await revoke_all_user_refresh_tokens(db, user.id)
+
+    recovery_req.status = "completed"
+    recovery_req.completed_at = now
+    await db.commit()
+    return {
+        "status": "completed",
+        "message": "Account recovery complete. You can now sign in.",
+    }

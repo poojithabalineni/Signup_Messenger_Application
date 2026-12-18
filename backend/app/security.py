@@ -57,6 +57,14 @@ async def revoke_refresh_token(db: AsyncSession, token: str) -> None:
     await db.commit()
 
 
+async def revoke_all_user_refresh_tokens(db: AsyncSession, user_id: str) -> None:
+    await db.execute(
+        update(RefreshToken)
+        .where(RefreshToken.user_id == user_id, RefreshToken.revoked_at.is_(None))
+        .values(revoked_at=datetime.now(timezone.utc))
+    )
+
+
 async def validate_refresh_token(db: AsyncSession, token: str) -> RefreshToken:
     token_hash = hashlib.sha256(token.encode()).hexdigest()
     result = await db.execute(

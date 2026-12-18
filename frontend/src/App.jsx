@@ -3,6 +3,8 @@ import { Navigate, Route, Routes, useNavigate } from "react-router-dom";
 import api from "./api";
 import Login from "./pages/Login";
 import SignupPage from "./pages/SignupPage";
+import ForgotPasswordPage from "./pages/ForgotPasswordPage";
+import AccountRecoveryPage from "./pages/AccountRecoveryPage";
 import Messenger from "./pages/Messenger";
 
 export default function App() {
@@ -38,6 +40,8 @@ export default function App() {
       <Route path="/login" element={user ? <Navigate to="/" /> : <Login onLogin={login} />} />
       <Route path="/register" element={user ? <Navigate to="/" /> : <SignupPage />} />
       <Route path="/signup" element={user ? <Navigate to="/" /> : <SignupPage />} />
+      <Route path="/forgot-password" element={user ? <Navigate to="/" /> : <ForgotPasswordPage />} />
+      <Route path="/account-recovery" element={user ? <Navigate to="/" /> : <AccountRecoveryPage />} />
       <Route path="/" element={user ? <Messenger user={user} onLogout={logout} onUserUpdate={updateUser} /> : <Navigate to="/login" />} />
     </Routes>
   );

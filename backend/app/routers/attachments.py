@@ -4,6 +4,7 @@ import secrets
 from datetime import datetime, timezone
 from pathlib import Path
 
+from typing import Optional
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from sqlalchemy import delete, select
@@ -12,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import settings
 from app.database import get_db
 from app.models import Attachment, Message, User
+from app.routers.blocks import ensure_not_blocked_in_conversation
 from app.routers.conversations import is_member
 from app.routers.messages import create_message
 from app.security import get_current_user
@@ -39,11 +41,14 @@ ALLOWED_FILE_TYPES = {
     ".zip": {"application/zip", "application/x-zip-compressed"},
     ".mp4": {"video/mp4"},
     ".mov": {"video/quicktime"},
-    ".webm": {"video/webm"},
+    ".webm": {"video/webm", "audio/webm"},
+    ".ogg": {"audio/ogg", "application/ogg"},
+    ".opus": {"audio/opus", "audio/ogg"},
     ".mp3": {"audio/mpeg", "audio/mp3"},
     ".wav": {"audio/wav", "audio/x-wav"},
     ".m4a": {"audio/mp4", "audio/x-m4a", "video/mp4"},
 }
+VOICE_EXTENSIONS = {".webm", ".ogg", ".opus", ".mp3", ".wav", ".m4a"}
 CANONICAL_MIME_TYPES = {
     ".jpg": "image/jpeg",
     ".jpeg": "image/jpeg",
@@ -63,6 +68,8 @@ CANONICAL_MIME_TYPES = {
     ".mp4": "video/mp4",
     ".mov": "video/quicktime",
     ".webm": "video/webm",
+    ".ogg": "audio/ogg",
+    ".opus": "audio/opus",
     ".mp3": "audio/mpeg",
     ".wav": "audio/wav",
     ".m4a": "audio/mp4",
@@ -91,6 +98,8 @@ def validate_file_signature(path: Path, suffix: str) -> None:
         valid = len(header) >= 12 and header[4:8] == b"ftyp"
     elif suffix == ".webm":
         valid = header.startswith(b"\x1a\x45\xdf\xa3")
+    elif suffix in {".ogg", ".opus"}:
+        valid = header.startswith(b"OggS")
     elif suffix == ".wav":
         valid = header.startswith(b"RIFF") and header[8:12] == b"WAVE"
     elif suffix == ".mp3":
@@ -125,16 +134,34 @@ def safe_stored_path(attachment) -> Path:
     return path
 
 
-async def store_attachment(db: AsyncSession, conversation_id: str, file: UploadFile, user: User) -> dict:
+async def store_attachment(
+    db: AsyncSession,
+    conversation_id: str,
+    file: UploadFile,
+    user: User,
+    is_voice: bool = False,
+    duration_seconds: Optional[float] = None,
+) -> dict:
     conversation = await is_member(db, conversation_id, user)
-    original_name = Path((file.filename or "attachment").replace("\\", "/")).name
+    await ensure_not_blocked_in_conversation(db, conversation, user.id)
+    original_name = Path((file.filename or ("voice-message.webm" if is_voice else "attachment")).replace("\\", "/")).name
     suffix = Path(original_name).suffix.lower()
     expected_mimes = ALLOWED_FILE_TYPES.get(suffix)
-    if not expected_mimes:
-        raise HTTPException(status_code=400, detail={"code": "UNSUPPORTED_FILE", "message": "This file extension is not allowed"})
-    mime_type = (file.content_type or mimetypes.guess_type(original_name)[0] or "application/octet-stream").lower()
+    if not expected_mimes or (is_voice and suffix not in VOICE_EXTENSIONS):
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "code": "UNSUPPORTED_FILE",
+                "message": "Unsupported audio format for voice message" if is_voice else "This file extension is not allowed",
+            },
+        )
+    raw_mime = (file.content_type or mimetypes.guess_type(original_name)[0] or "application/octet-stream").lower()
+    mime_type = raw_mime.split(";")[0].strip()
     if mime_type not in expected_mimes and mime_type not in GENERIC_MIME_TYPES:
         raise HTTPException(status_code=400, detail={"code": "MIME_TYPE_MISMATCH", "message": "File content type does not match its extension"})
+
+    if duration_seconds is not None and (duration_seconds < 0 or duration_seconds > 3600):
+        raise HTTPException(status_code=400, detail={"code": "INVALID_DURATION", "message": "Voice duration must be between 0 and 3600 seconds"})
 
     settings.upload_dir.mkdir(parents=True, exist_ok=True)
     stored_name = f"{secrets.token_hex(16)}{suffix}"
@@ -158,6 +185,7 @@ async def store_attachment(db: AsyncSession, conversation_id: str, file: UploadF
         if file_size == 0:
             raise HTTPException(status_code=400, detail={"code": "EMPTY_FILE", "message": "Empty files cannot be uploaded"})
         validate_file_signature(path, suffix)
+        canonical_mime = "audio/webm" if (is_voice and suffix == ".webm") else CANONICAL_MIME_TYPES[suffix]
         now = datetime.now(timezone.utc)
         att = Attachment(
             sender_id=user.id,
@@ -165,15 +193,24 @@ async def store_attachment(db: AsyncSession, conversation_id: str, file: UploadF
             original_filename=original_name,
             stored_filename=stored_name,
             file_size=file_size,
-            mime_type=CANONICAL_MIME_TYPES[suffix],
+            mime_type=canonical_mime,
             checksum=digest.hexdigest(),
+            is_voice_message=is_voice,
+            duration_seconds=round(float(duration_seconds), 2) if duration_seconds is not None else None,
             uploaded_at=now,
         )
         db.add(att)
         await db.commit()
         await db.refresh(att)
         try:
-            message = await create_message(db, conversation, user, None, "attachment", att.id)
+            message = await create_message(
+                db,
+                conversation,
+                user,
+                None,
+                "voice" if is_voice else "attachment",
+                att.id,
+            )
         except Exception:
             await db.execute(delete(Attachment).where(Attachment.id == att.id))
             await db.commit()
@@ -184,6 +221,8 @@ async def store_attachment(db: AsyncSession, conversation_id: str, file: UploadF
             "file_size": file_size,
             "mime_type": att.mime_type,
             "checksum": att.checksum,
+            "is_voice_message": att.is_voice_message,
+            "duration_seconds": att.duration_seconds,
             "upload_status": "completed",
             "message": message,
         }
@@ -203,6 +242,28 @@ async def upload_attachment(
     db: AsyncSession = Depends(get_db),
 ):
     return await store_attachment(db, conversation_id, file, user)
+
+
+@router.post("/voice", status_code=201, summary="Upload a voice message")
+async def upload_voice_message(
+    conversation_id: str = Form(...),
+    duration_seconds: Optional[float] = Form(default=None),
+    file: UploadFile = File(...),
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    return await store_attachment(db, conversation_id, file, user, is_voice=True, duration_seconds=duration_seconds)
+
+
+@message_attachments_router.post("/voice", status_code=201, summary="Upload a voice message to a conversation")
+async def upload_message_voice(
+    conversation_id: str = Form(...),
+    duration_seconds: Optional[float] = Form(default=None),
+    file: UploadFile = File(...),
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    return await store_attachment(db, conversation_id, file, user, is_voice=True, duration_seconds=duration_seconds)
 
 
 @message_attachments_router.post("/upload", status_code=201, summary="Upload an attachment to a message")
@@ -233,6 +294,8 @@ async def attachment_response(db: AsyncSession, attachment: Attachment) -> dict:
         "file_size": attachment.file_size,
         "mime_type": attachment.mime_type,
         "checksum": attachment.checksum,
+        "is_voice_message": bool(attachment.is_voice_message),
+        "duration_seconds": attachment.duration_seconds,
         "sender": public_user(sender) if sender else None,
         "uploaded_at": attachment.uploaded_at,
         "download_url": f"/api/attachments/{attachment.id}/download",
@@ -256,6 +319,18 @@ async def list_conversation_attachments(
     return {"items": [await attachment_response(db, item) for item in rows]}
 
 
+async def _ensure_attachment_not_expired(db: AsyncSession, attachment_id: str) -> None:
+    now = datetime.now(timezone.utc)
+    linked = (
+        await db.execute(select(Message).where(Message.attachment_id == attachment_id))
+    ).scalars().all()
+    if linked and all(m.expires_at is not None and m.expires_at <= now for m in linked):
+        raise HTTPException(
+            status_code=404,
+            detail={"code": "ATTACHMENT_EXPIRED", "message": "This disappearing attachment has expired"},
+        )
+
+
 @router.get("/{attachment_id}", summary="Get attachment details")
 async def attachment_details(
     attachment_id: str,
@@ -267,6 +342,7 @@ async def attachment_details(
     if not attachment or attachment.deleted_at:
         raise HTTPException(status_code=404, detail={"code": "ATTACHMENT_NOT_FOUND", "message": "Attachment not found"})
     await is_member(db, attachment.conversation_id, user)
+    await _ensure_attachment_not_expired(db, attachment.id)
     return await attachment_response(db, attachment)
 
 
@@ -281,6 +357,7 @@ async def download_attachment(
     if not attachment or attachment.deleted_at:
         raise HTTPException(status_code=404, detail={"code": "ATTACHMENT_NOT_FOUND", "message": "Attachment not found"})
     await is_member(db, attachment.conversation_id, user)
+    await _ensure_attachment_not_expired(db, attachment.id)
     path = safe_stored_path(attachment)
     if not path.is_file():
         raise HTTPException(status_code=404, detail={"code": "FILE_NOT_FOUND", "message": "Stored file is unavailable"})

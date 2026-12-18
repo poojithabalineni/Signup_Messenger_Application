@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Archive, ArchiveRestore, ArrowLeft, Info, Search, Users, X } from "lucide-react";
+import { Archive, ArchiveRestore, ArrowLeft, CalendarClock, Info, Search, Users, X } from "lucide-react";
 import api from "../api";
 import Avatar from "../components/Avatar";
 import ConversationSidebar from "../components/ConversationSidebar";
@@ -9,6 +9,8 @@ import MessageComposer from "../components/MessageComposer";
 import MessageList from "../components/MessageList";
 import ProfilePanel from "../components/ProfilePanel";
 import ProfileSettingsDialog from "../components/ProfileSettingsDialog";
+import ScheduleMessageDialog from "../components/ScheduleMessageDialog";
+import ScheduledMessagesDialog from "../components/ScheduledMessagesDialog";
 
 function personIn(conversation, userId) {
   if ((conversation?.conversation_type || conversation?.type) === "group") return null;
@@ -75,6 +77,9 @@ export default function Messenger({ user, onLogout, onUserUpdate }) {
   const [error, setError] = useState("");
   const [toast, setToast] = useState("");
   const [groupError, setGroupError] = useState("");
+  const [scheduleOpen, setScheduleOpen] = useState(false);
+  const [scheduledListOpen, setScheduledListOpen] = useState(false);
+  const [scheduledItems, setScheduledItems] = useState([]);
   const socketRef = useRef(null);
   const pendingMessageTimers = useRef(new Map());
   const appliedReadEvents = useRef(new Set());
@@ -273,6 +278,39 @@ export default function Messenger({ user, onLogout, onUserUpdate }) {
           setMessages((current) => current.map((message) => message.id === data.message_id
             ? { ...message, reactions: data.reactions }
             : message));
+        } else if (payload.event === "conversation.disappearing_updated") {
+          setConversations((current) => current.map((item) => item.id === data.conversation_id
+            ? { ...item, disappearing_duration_seconds: data.disappearing_duration_seconds }
+            : item));
+          setSelected((current) => current && current.id === data.conversation_id
+            ? { ...current, disappearing_duration_seconds: data.disappearing_duration_seconds }
+            : current);
+        } else if (payload.event === "message.expired") {
+          const expiredSet = new Set(data.message_ids || []);
+          setMessages((current) => current.filter((message) => !expiredSet.has(message.id)));
+          loadConversations().catch(() => {});
+        } else if (payload.event === "user.blocked") {
+          const updateBlock = (item) => {
+            if (item.id !== data.conversation_id) return item;
+            return {
+              ...item,
+              is_blocked_by_me: data.blocker_id === user.id ? true : item.is_blocked_by_me,
+              has_blocked_me: data.blocked_id === user.id ? true : item.has_blocked_me,
+            };
+          };
+          setConversations((current) => current.map(updateBlock));
+          setSelected((current) => current ? updateBlock(current) : current);
+        } else if (payload.event === "user.unblocked") {
+          const updateUnblock = (item) => {
+            if (item.id !== data.conversation_id) return item;
+            return {
+              ...item,
+              is_blocked_by_me: data.blocker_id === user.id ? false : item.is_blocked_by_me,
+              has_blocked_me: data.blocked_id === user.id ? false : item.has_blocked_me,
+            };
+          };
+          setConversations((current) => current.map(updateUnblock));
+          setSelected((current) => current ? updateUnblock(current) : current);
         } else if (payload.event === "user.profile_updated") {
           const updatedPerson = data.user;
           if (!updatedPerson?.id) return;
@@ -453,6 +491,37 @@ export default function Messenger({ user, onLogout, onUserUpdate }) {
     socket.send(JSON.stringify({ event: "typing.stop", data: {} }));
   };
 
+  const sendVoiceMessage = async (blob, durationSeconds, filename) => {
+    if (!selected) return;
+    const form = new FormData();
+    form.append("conversation_id", selected.id);
+    form.append("duration_seconds", String(Math.round(durationSeconds * 100) / 100));
+    form.append("file", blob, filename || "voice-message.webm");
+    setUpload({ name: "Voice message", progress: 0 });
+    setError("");
+    try {
+      await api.post("/attachments/voice", form, {
+        onUploadProgress: (progress) => setUpload((current) => current && ({
+          ...current,
+          progress: progress.total ? Math.round((progress.loaded * 100) / progress.total) : 0,
+        })),
+      });
+      notify("Voice message sent");
+      try {
+        const { data } = await api.get(`/messages/${selected.id}`);
+        setMessages(data.items || []);
+        await loadConversations();
+      } catch {
+        setError("Voice message was sent, but the chat view could not be refreshed.");
+      }
+    } catch (requestError) {
+      setError(parseError(requestError, "Voice message upload failed."));
+      throw requestError;
+    } finally {
+      setUpload(null);
+    }
+  };
+
   const uploadFile = async (file) => {
     if (!selected) return;
     const form = new FormData();
@@ -554,6 +623,50 @@ export default function Messenger({ user, onLogout, onUserUpdate }) {
     }
   };
 
+  const loadScheduledMessages = useCallback(async (conversationId) => {
+    if (!conversationId) {
+      setScheduledItems([]);
+      return;
+    }
+    try {
+      const { data } = await api.get("/scheduled-messages/", { params: { conversation_id: conversationId, status: "pending" } });
+      setScheduledItems(data.items || []);
+    } catch {
+      // Keep UI responsive
+    }
+  }, []);
+
+  useEffect(() => {
+    loadScheduledMessages(selected?.id);
+  }, [selected?.id, loadScheduledMessages]);
+
+  const scheduleMessage = async ({ content, scheduled_for, timezone_name }) => {
+    if (!selected) return;
+    await api.post("/scheduled-messages/", {
+      conversation_id: selected.id,
+      content,
+      scheduled_for,
+      timezone_name,
+      reply_to: replyTo?.id || null,
+    });
+    setDraft("");
+    setReplyTo(null);
+    await loadScheduledMessages(selected.id);
+    notify("Message scheduled");
+  };
+
+  const updateScheduledMessage = async (id, payload) => {
+    await api.put(`/scheduled-messages/${id}`, payload);
+    await loadScheduledMessages(selected?.id);
+    notify("Scheduled message updated");
+  };
+
+  const deleteScheduledMessage = async (id) => {
+    await api.delete(`/scheduled-messages/${id}`);
+    await loadScheduledMessages(selected?.id);
+    notify("Scheduled message cancelled");
+  };
+
   const toggleArchiveConversation = async () => {
     if (!selected) return;
     const shouldRestore = Boolean(selected.is_archived);
@@ -609,6 +722,10 @@ export default function Messenger({ user, onLogout, onUserUpdate }) {
               </div>
               {findOpen && <label className="message-search"><Search size={15} /><input value={messageSearch} onChange={(event) => setMessageSearch(event.target.value)} placeholder="Find in this chat" autoFocus /><button type="button" onClick={() => { setFindOpen(false); setMessageSearch(""); }} aria-label="Close search"><X size={15} /></button></label>}
               <div className="chat-header-actions">
+                <button type="button" className="icon-button scheduled-header-btn" title="Scheduled messages" aria-label="Scheduled messages" onClick={() => { loadScheduledMessages(selected.id); setScheduledListOpen(true); }}>
+                  <CalendarClock size={18} />
+                  {scheduledItems.length > 0 && <span className="scheduled-badge">{scheduledItems.length}</span>}
+                </button>
                 <button type="button" className="icon-button" title="Search messages" aria-label="Search messages" onClick={() => setFindOpen((value) => !value)}><Search size={18} /></button>
                 <button type="button" className="icon-button" title={selected.is_archived ? "Restore conversation" : "Archive conversation"} aria-label={selected.is_archived ? "Restore conversation" : "Archive conversation"} onClick={toggleArchiveConversation}>{selected.is_archived ? <ArchiveRestore size={18} /> : <Archive size={18} />}</button>
                 <button type="button" className={profileOpen ? "icon-button active" : "icon-button"} title="Conversation details" aria-label="Conversation details" onClick={() => setProfileOpen((value) => !value)}><Info size={18} /></button>
@@ -632,6 +749,13 @@ export default function Messenger({ user, onLogout, onUserUpdate }) {
               />
               {typingUser && <div className="typing-indicator"><span className="typing-dots"><i /><i /><i /></span>{typingUser} is typing</div>}
               {connection !== "connected" && <div className="connection-banner">{connection === "reconnecting" ? "Connection interrupted — reconnecting…" : "Connecting to live chat…"}</div>}
+              {(selected.is_blocked_by_me || selected.has_blocked_me) && (
+                <div className="connection-banner blocked-banner" role="status">
+                  {selected.is_blocked_by_me
+                    ? "You blocked this user. Unblock them in Chat details or Account settings to send messages."
+                    : "You cannot send messages to this user."}
+                </div>
+              )}
             </div>
             <MessageComposer
               draft={draft}
@@ -643,7 +767,10 @@ export default function Messenger({ user, onLogout, onUserUpdate }) {
               editing={editing}
               onCancelEdit={() => { setEditing(null); setDraft(""); }}
               onUpload={uploadFile}
+              onSendVoice={sendVoiceMessage}
+              onOpenSchedule={() => setScheduleOpen(true)}
               upload={upload}
+              disabled={Boolean(selected.is_blocked_by_me || selected.has_blocked_me)}
             />
           </>
         ) : (
@@ -657,7 +784,26 @@ export default function Messenger({ user, onLogout, onUserUpdate }) {
         )}
       </section>
 
-      {selected && <ProfilePanel conversation={selected} person={activePerson} isOpen={profileOpen} onClose={() => setProfileOpen(false)} />}
+      {selected && (
+        <ProfilePanel
+          conversation={selected}
+          person={activePerson}
+          isOpen={profileOpen}
+          onClose={() => setProfileOpen(false)}
+          onConversationUpdated={(data) => {
+            setSelected((curr) => curr ? { ...curr, disappearing_duration_seconds: data.disappearing_duration_seconds } : curr);
+            setConversations((curr) => curr.map((item) => item.id === data.conversation_id
+              ? { ...item, disappearing_duration_seconds: data.disappearing_duration_seconds }
+              : item));
+            notify(data.disappearing_duration_seconds ? "Disappearing messages enabled" : "Disappearing messages turned off");
+          }}
+          onBlockChanged={({ is_blocked_by_me }) => {
+            setSelected((curr) => curr ? { ...curr, is_blocked_by_me } : curr);
+            setConversations((curr) => curr.map((item) => item.id === selected.id ? { ...item, is_blocked_by_me } : item));
+            notify(is_blocked_by_me ? "User blocked" : "User unblocked");
+          }}
+        />
+      )}
       {settingsOpen && <ProfileSettingsDialog
         user={user}
         onClose={() => setSettingsOpen(false)}
@@ -675,6 +821,21 @@ export default function Messenger({ user, onLogout, onUserUpdate }) {
         onClose={() => { if (!deleteBusy) setDeleteTarget(null); }}
         onDelete={confirmDeleteMessage}
       />}
+      {scheduleOpen && selected && (
+        <ScheduleMessageDialog
+          initialContent={draft}
+          onClose={() => setScheduleOpen(false)}
+          onConfirm={scheduleMessage}
+        />
+      )}
+      {scheduledListOpen && selected && (
+        <ScheduledMessagesDialog
+          items={scheduledItems}
+          onClose={() => setScheduledListOpen(false)}
+          onUpdate={updateScheduledMessage}
+          onDelete={deleteScheduledMessage}
+        />
+      )}
       {toast && <div className="toast-notice" role="status"><span className="toast-check">✓</span>{toast}</div>}
     </main>
   );
