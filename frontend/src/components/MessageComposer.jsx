@@ -49,6 +49,8 @@ export default function MessageComposer({
   const [pendingFile, setPendingFile] = useState(null);
   const [previewUrl, setPreviewUrl] = useState("");
   const [recording, setRecording] = useState(false);
+  const [recordingPaused, setRecordingPaused] = useState(false);
+  const [startingRecording, setStartingRecording] = useState(false);
   const [recordSeconds, setRecordSeconds] = useState(0);
   const [recordLevels, setRecordLevels] = useState(() => Array(18).fill(28));
   const [recordedVoice, setRecordedVoice] = useState(null); // { blob, url, duration, filename }
@@ -61,8 +63,8 @@ export default function MessageComposer({
   const mediaStreamRef = useRef(null);
   const chunksRef = useRef([]);
   const recordTimerRef = useRef(null);
-  const recordStartRef = useRef(0);
-  const holdStartedAtRef = useRef(0);
+  const elapsedRecordingRef = useRef(0);
+  const recordingSegmentStartedRef = useRef(0);
   const cancelOnStopRef = useRef(false);
   const audioContextRef = useRef(null);
   const animFrameRef = useRef(null);
@@ -134,12 +136,13 @@ export default function MessageComposer({
   };
 
   const startRecording = async () => {
-    if (recording || disabled || sendingVoice) return;
+    if (recording || startingRecording || disabled || sendingVoice) return;
     setVoiceError("");
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
       setVoiceError("Voice recording is not supported in this browser.");
       return;
     }
+    setStartingRecording(true);
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       mediaStreamRef.current = stream;
@@ -148,9 +151,11 @@ export default function MessageComposer({
       mediaRecorderRef.current = recorder;
       chunksRef.current = [];
       cancelOnStopRef.current = false;
-      recordStartRef.current = Date.now();
+      elapsedRecordingRef.current = 0;
+      recordingSegmentStartedRef.current = 0;
       setRecordSeconds(0);
       setRecording(true);
+      setRecordingPaused(false);
 
       // Live waveform via Web Audio API
       try {
@@ -181,15 +186,33 @@ export default function MessageComposer({
           chunksRef.current.push(event.data);
         }
       };
+      recorder.onpause = () => {
+        if (recordingSegmentStartedRef.current) {
+          elapsedRecordingRef.current += (Date.now() - recordingSegmentStartedRef.current) / 1000;
+          recordingSegmentStartedRef.current = 0;
+        }
+        setRecordingPaused(true);
+      };
+      recorder.onresume = () => {
+        recordingSegmentStartedRef.current = Date.now();
+        setRecordingPaused(false);
+      };
 
       recorder.onstop = () => {
+        if (recordingSegmentStartedRef.current) {
+          elapsedRecordingRef.current += (Date.now() - recordingSegmentStartedRef.current) / 1000;
+          recordingSegmentStartedRef.current = 0;
+        }
         cleanupRecordingResources();
         setRecording(false);
+        setRecordingPaused(false);
+        clearInterval(recordTimerRef.current);
         if (cancelOnStopRef.current) {
           chunksRef.current = [];
+          elapsedRecordingRef.current = 0;
           return;
         }
-        const elapsed = Math.max(0.5, (Date.now() - recordStartRef.current) / 1000);
+        const elapsed = Math.max(0.5, elapsedRecordingRef.current);
         const finalMime = recorder.mimeType || mimeType || "audio/webm";
         const blob = new Blob(chunksRef.current, { type: finalMime });
         chunksRef.current = [];
@@ -203,13 +226,36 @@ export default function MessageComposer({
       };
 
       recorder.start(200);
+      recordingSegmentStartedRef.current = Date.now();
       recordTimerRef.current = setInterval(() => {
-        setRecordSeconds(Math.floor((Date.now() - recordStartRef.current) / 1000));
+        const activeSegment = recordingSegmentStartedRef.current
+          ? (Date.now() - recordingSegmentStartedRef.current) / 1000
+          : 0;
+        setRecordSeconds(Math.floor(elapsedRecordingRef.current + activeSegment));
       }, 250);
-    } catch {
+    } catch (error) {
       cleanupRecordingResources();
       setRecording(false);
-      setVoiceError("Microphone permission denied or unavailable.");
+      const errorName = error instanceof Error ? error.name : "";
+      setVoiceError(
+        errorName === "NotAllowedError" || errorName === "SecurityError"
+          ? "Microphone permission was denied. Allow microphone access and try again."
+          : errorName === "NotFoundError"
+            ? "No microphone was found."
+            : "Unable to start microphone recording. Please try again."
+      );
+    } finally {
+      setStartingRecording(false);
+    }
+  };
+
+  const toggleRecordingPause = () => {
+    const recorder = mediaRecorderRef.current;
+    if (!recorder) return;
+    if (recorder.state === "recording") {
+      recorder.pause();
+    } else if (recorder.state === "paused") {
+      recorder.resume();
     }
   };
 
@@ -227,28 +273,15 @@ export default function MessageComposer({
     } else {
       cleanupRecordingResources();
       setRecording(false);
+      setRecordingPaused(false);
     }
+    elapsedRecordingRef.current = 0;
+    recordingSegmentStartedRef.current = 0;
+    setRecordSeconds(0);
     if (recordedVoice?.url) URL.revokeObjectURL(recordedVoice.url);
     setRecordedVoice(null);
     setPreviewPlaying(false);
     setVoiceError("");
-  };
-
-  const handleMicPointerDown = () => {
-    if (recording) {
-      stopRecording();
-      return;
-    }
-    holdStartedAtRef.current = Date.now();
-    startRecording();
-  };
-
-  const handleMicPointerUp = () => {
-    if (!recording) return;
-    const heldMs = Date.now() - holdStartedAtRef.current;
-    if (heldMs > 450) {
-      stopRecording();
-    }
   };
 
   const togglePreviewPlay = async () => {
@@ -298,14 +331,20 @@ export default function MessageComposer({
         {upload && <div className="upload-progress"><span>Sending {upload.name}</span><progress max="100" value={upload.progress} /><b>{upload.progress}%</b></div>}
         {voiceError && <div className="composer-context voice-error-banner"><span><b>Voice message</b><small>{voiceError}</small></span><button type="button" onClick={() => setVoiceError("")} aria-label="Dismiss voice error"><X size={15} /></button></div>}
         {recording ? (
-          <div className="composer voice-recording-bar" role="status" aria-live="polite">
+          <div className={`composer voice-recording-bar${recordingPaused ? " is-paused" : ""}`} role="status" aria-live="polite">
             <span className="voice-rec-dot" aria-hidden="true" />
-            <span className="voice-rec-timer">{formatVoiceTime(recordSeconds)}</span>
+            <span className="voice-rec-timer">
+              {formatVoiceTime(recordSeconds)}
+              {recordingPaused && <small className="voice-rec-paused-label">Paused</small>}
+            </span>
             <div className="voice-rec-waveform" aria-hidden="true">
               {recordLevels.map((lvl, idx) => (
                 <span key={idx} style={{ height: `${lvl}%` }} />
               ))}
             </div>
+            <button type="button" className="composer-tool" onClick={toggleRecordingPause} title={recordingPaused ? "Resume recording" : "Pause recording"} aria-label={recordingPaused ? "Resume recording" : "Pause recording"}>
+              {recordingPaused ? <Play size={18} /> : <Pause size={18} />}
+            </button>
             <button type="button" className="composer-tool" onClick={cancelRecording} title="Cancel recording" aria-label="Cancel recording">
               <Trash2 size={18} />
             </button>
@@ -358,13 +397,12 @@ export default function MessageComposer({
           <button
             type="button"
             className="composer-tool voice-mic-btn"
-            disabled={disabled || connection !== "connected"}
-            onPointerDown={handleMicPointerDown}
-            onPointerUp={handleMicPointerUp}
-            title="Hold or click to record a voice message"
+            disabled={disabled || startingRecording || sendingVoice || connection !== "connected"}
+            onClick={startRecording}
+            title={startingRecording ? "Requesting microphone access" : "Record a voice message"}
             aria-label="Record voice message"
           >
-            <Mic size={18} />
+            {startingRecording ? <span className="voice-mic-loading" aria-hidden="true" /> : <Mic size={18} />}
           </button>
           <button
             type="button"

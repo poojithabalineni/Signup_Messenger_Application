@@ -529,7 +529,13 @@ button, a, input, textarea, .messenger, .sidebar, .chat-panel, .profile-panel { 
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   min-width: 38px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
 }
+.voice-rec-paused-label { color: var(--text-muted); font-size: 9px; font-weight: 500; }
+.voice-recording-bar.is-paused .voice-rec-dot { animation: none; opacity: 0.55; }
+.voice-recording-bar.is-paused .voice-rec-waveform { opacity: 0.55; }
 .voice-rec-waveform {
   flex: 1;
   display: flex;
@@ -545,6 +551,14 @@ button, a, input, textarea, .messenger, .sidebar, .chat-panel, .profile-panel { 
   background: currentColor;
   opacity: 0.65;
   transition: height 90ms linear;
+}
+.voice-mic-loading {
+  width: 15px;
+  height: 15px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: voice-pulse 0.8s linear infinite;
 }
 .voice-preview-info {
   flex: 1;
@@ -562,7 +576,7 @@ button, a, input, textarea, .messenger, .sidebar, .chat-panel, .profile-panel { 
   display: flex;
   align-items: center;
   gap: 10px;
-  min-width: 215px;
+  min-width: min(215px, 58vw);
   max-width: 290px;
   padding: 2px 0;
 }

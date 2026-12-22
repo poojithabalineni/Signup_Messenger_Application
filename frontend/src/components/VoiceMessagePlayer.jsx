@@ -39,6 +39,7 @@ export default function VoiceMessagePlayer({ attachment, outgoing = false }) {
     let active = true;
     let objectUrl;
     if (!attachment?.id) return undefined;
+    setUrl("");
     setLoadError("");
     api.get(`/attachments/${attachment.id}/download`, { responseType: "blob" })
       .then(({ data }) => {
@@ -86,6 +87,20 @@ export default function VoiceMessagePlayer({ attachment, outgoing = false }) {
     setCurrentTime(audio.currentTime);
   };
 
+  const handleSeekKeyDown = (event) => {
+    const audio = audioRef.current;
+    if (!audio || !duration) return;
+    let nextTime;
+    if (event.key === "ArrowLeft") nextTime = Math.max(0, audio.currentTime - 5);
+    else if (event.key === "ArrowRight") nextTime = Math.min(duration, audio.currentTime + 5);
+    else if (event.key === "Home") nextTime = 0;
+    else if (event.key === "End") nextTime = duration;
+    else return;
+    event.preventDefault();
+    audio.currentTime = nextTime;
+    setCurrentTime(nextTime);
+  };
+
   const cycleSpeed = () => {
     setSpeedIndex((prev) => (prev + 1) % SPEEDS.length);
   };
@@ -108,6 +123,12 @@ export default function VoiceMessagePlayer({ attachment, outgoing = false }) {
             if (Number.isFinite(d) && d > 0) setDuration(d);
           }}
           onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
+          onPlay={() => setPlaying(true)}
+          onPause={() => setPlaying(false)}
+          onError={() => {
+            setPlaying(false);
+            setLoadError("Unable to load this voice message");
+          }}
           onEnded={() => {
             setPlaying(false);
             setCurrentTime(0);
@@ -133,6 +154,7 @@ export default function VoiceMessagePlayer({ attachment, outgoing = false }) {
           aria-valuenow={Math.round(currentTime)}
           tabIndex={0}
           onClick={handleSeek}
+          onKeyDown={handleSeekKeyDown}
         >
           {bars.map((height, idx) => (
             <span

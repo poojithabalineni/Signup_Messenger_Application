@@ -134,6 +134,12 @@ class FeatureIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(res["duration_seconds"], 4.5)
             self.assertEqual(res["message"]["message_type"], "voice")
 
+            history = await message_history(self.conv_id, 1, 50, None, self.u2, db)
+            saved_message = next(item for item in history["items"] if item["id"] == res["message"]["id"])
+            self.assertEqual(saved_message["sender_id"], self.u1.id)
+            self.assertEqual(saved_message["attachment"]["id"], res["id"])
+            self.assertEqual(saved_message["attachment"]["duration_seconds"], 4.5)
+
             # Authorized participant can download
             dl = await download_attachment(res["id"], self.u2, db)
             self.assertEqual(dl.media_type, "audio/webm")

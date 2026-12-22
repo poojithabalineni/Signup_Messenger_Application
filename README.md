@@ -86,7 +86,20 @@ Profile-picture uploads are limited by `MAX_PROFILE_PICTURE_SIZE` (5 MiB by
 default). Other uploads use `MAX_UPLOAD_SIZE` (50 MiB by default), are stored under
 `UPLOAD_DIR`, and can only be downloaded by conversation members. Supported file
 extensions are JPG/JPEG, PNG, GIF, WEBP, PDF, DOC/DOCX, TXT, XLS/XLSX, CSV,
-PPT/PPTX, ZIP, MP4, MOV, WEBM, MP3, WAV, and M4A.
+PPT/PPTX, ZIP, MP4, MOV, WEBM, OGG, OPUS, MP3, WAV, and M4A.
+
+## Voice messages
+
+In a supported browser, use the microphone button in a conversation to record a
+voice message. Recordings can be paused, resumed, stopped for preview, or
+discarded before sending. Sent audio is stored as a conversation attachment and
+linked to a regular persisted `voice` message, so it remains in message history
+after a refresh and uses the existing sender, conversation, and read-receipt
+behavior. Voice uploads use `POST /api/attachments/voice` with multipart
+`conversation_id`, `duration_seconds`, and `file` fields. Playback is served by
+the authenticated `GET /api/attachments/{attachment_id}/download` route, which
+permits conversation participants only. Microphone recording requires browser
+microphone permission and a secure context (HTTPS or localhost).
 
 ## Message deletion
 
