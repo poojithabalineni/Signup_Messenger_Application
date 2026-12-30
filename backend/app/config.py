@@ -26,6 +26,7 @@ class Settings:
     if not upload_dir.is_absolute():
         upload_dir = Path(__file__).resolve().parents[1] / upload_dir
     max_upload_size = int(os.getenv("MAX_UPLOAD_SIZE", str(50 * 1024 * 1024)))
+    max_voice_size = int(os.getenv("MAX_VOICE_SIZE", str(25 * 1024 * 1024)))
     max_profile_picture_size = int(os.getenv("MAX_PROFILE_PICTURE_SIZE", str(5 * 1024 * 1024)))
     cors_origins = [x.strip() for x in os.getenv("CORS_ORIGINS", "http://localhost:5173").split(",") if x.strip()]
 

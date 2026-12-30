@@ -116,8 +116,10 @@ class UserPublic(BaseModel):
     username: str
     email: Optional[EmailStr] = None
     profile_picture: Optional[str] = None
+    about: Optional[str] = None
     status: str = "offline"
     last_seen: Optional[datetime] = None
+    created_at: Optional[datetime] = None
 
 
 class AuthResponse(BaseModel):
@@ -135,7 +137,38 @@ class RegisterResponse(BaseModel):
 
 class UpdateProfileRequest(BaseModel):
     full_name: Optional[str] = Field(default=None, min_length=2, max_length=100)
+    username: Optional[str] = Field(default=None, min_length=3, max_length=30, pattern=r"^[A-Za-z0-9_.-]+$")
+    about: Optional[str] = Field(default=None, max_length=300)
     email: Optional[EmailStr] = None
+
+    @field_validator("full_name")
+    @classmethod
+    def clean_full_name(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if len(cleaned) < 2:
+            raise ValueError("Full name must be at least 2 characters")
+        return cleaned
+
+
+class PrivacySettingsUpdate(BaseModel):
+    last_seen_visibility: Optional[Literal["everyone", "contacts", "nobody"]] = None
+    online_status_visibility: Optional[Literal["everyone", "contacts", "nobody"]] = None
+    profile_picture_visibility: Optional[Literal["everyone", "contacts", "nobody"]] = None
+    read_receipts_enabled: Optional[bool] = None
+
+
+class ConversationPreferenceUpdate(BaseModel):
+    wallpaper: Optional[Literal["default", "aurora", "ocean", "sunset", "midnight", "minimal"]] = None
+    background_color: Optional[str] = Field(default=None, max_length=32)
+    bubble_style: Optional[Literal["rounded", "compact", "classic"]] = None
+    font_size: Optional[Literal["small", "medium", "large"]] = None
+    notifications_enabled: Optional[bool] = None
+
+
+class ForwardMessageRequest(BaseModel):
+    target_conversation_id: str
 
 
 class ChangePasswordRequest(BaseModel):

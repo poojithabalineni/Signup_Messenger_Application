@@ -1,13 +1,14 @@
 from datetime import datetime, timedelta, timezone
 from typing import Optional
+from zoneinfo import ZoneInfo
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import or_, select
+from sqlalchemy import delete, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.database import get_db
-from app.models import Attachment, Conversation, Message, User
+from app.models import Attachment, Conversation, Message, SavedMessage, User
 from app.routers.blocks import ensure_not_blocked_in_conversation
 from app.routers.conversations import is_member
-from app.schemas import MessageCreate, MessageDeleteRequest, MessageReactionCreate, MessageUpdate
+from app.schemas import ForwardMessageRequest, MessageCreate, MessageDeleteRequest, MessageReactionCreate, MessageUpdate
 from app.security import get_current_user
 from app.utils import parse_uuid
 from app.websocket_manager import manager
@@ -56,6 +57,9 @@ def message_response(message: Message) -> dict:
         ],
         "read_timestamps": {str(uid): ts for uid, ts in (message.read_timestamps or {}).items()},
         "delivered_timestamps": {str(uid): ts for uid, ts in (message.delivered_timestamps or {}).items()},
+        "is_pinned": bool(getattr(message, "is_pinned", False)),
+        "pinned_at": getattr(message, "pinned_at", None),
+        "pinned_by": getattr(message, "pinned_by", None),
         "expires_at": message.expires_at,
     }
 
@@ -136,6 +140,19 @@ async def detailed_message_response(db: AsyncSession, message: Message, viewer_i
             response["reply_preview"] = None
     else:
         response["reply_preview"] = None
+
+    if viewer_id:
+        saved_row = (
+            await db.execute(
+                select(SavedMessage.id).where(
+                    SavedMessage.user_id == viewer_id,
+                    SavedMessage.message_id == message.id,
+                ).limit(1)
+            )
+        ).scalar_one_or_none()
+        response["is_saved"] = saved_row is not None
+    else:
+        response["is_saved"] = False
 
     return response
 
@@ -258,6 +275,33 @@ async def send_message(
     )
 
 
+@router.get("/saved/all", summary="List all saved/starred messages for the current user")
+async def list_saved_messages(
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    now = datetime.now(timezone.utc)
+    rows = (
+        await db.execute(
+            select(SavedMessage, Message)
+            .join(Message, SavedMessage.message_id == Message.id)
+            .where(
+                SavedMessage.user_id == user.id,
+                or_(Message.expires_at.is_(None), Message.expires_at > now),
+            )
+            .order_by(SavedMessage.created_at.desc())
+        )
+    ).all()
+    items = []
+    for saved, msg in rows:
+        if msg.is_deleted_for_everyone or msg.is_deleted or user.id in [str(x) for x in (msg.deleted_for_user_ids or [])]:
+            continue
+        detail = await detailed_message_response(db, msg, user.id)
+        detail["saved_at"] = saved.created_at
+        items.append(detail)
+    return {"items": items}
+
+
 @router.get("/{conversation_id}", summary="Get message history")
 async def message_history(
     conversation_id: str,
@@ -266,6 +310,7 @@ async def message_history(
     before: Optional[str] = None,
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
+    date: Optional[str] = None,
 ):
     conversation = await is_member(db, conversation_id, user)
     now = datetime.now(timezone.utc)
@@ -273,6 +318,20 @@ async def message_history(
         Message.conversation_id == conversation.id,
         or_(Message.expires_at.is_(None), Message.expires_at > now),
     )
+    if date:
+        try:
+            ist = ZoneInfo("Asia/Kolkata")
+            day_start_ist = datetime.strptime(date, "%Y-%m-%d").replace(tzinfo=ist)
+            day_end_ist = day_start_ist + timedelta(days=1)
+            stmt = stmt.where(
+                Message.created_at >= day_start_ist.astimezone(timezone.utc),
+                Message.created_at < day_end_ist.astimezone(timezone.utc),
+            )
+        except ValueError:
+            raise HTTPException(
+                status_code=422,
+                detail={"code": "INVALID_DATE", "message": "date must be formatted as YYYY-MM-DD"},
+            )
     if before:
         try:
             before_dt = datetime.fromisoformat(before.replace("Z", "+00:00"))
@@ -435,6 +494,15 @@ async def read_message(
     if user.id in (message.deleted_for_user_ids or []):
         raise HTTPException(status_code=404, detail={"code": "MESSAGE_NOT_FOUND", "message": "Message not found"})
 
+    if not getattr(user, "read_receipts_enabled", True):
+        return {
+            "message": "Read receipts are disabled in your privacy settings",
+            "message_id": message_id,
+            "read": False,
+            "newly_read": False,
+            "read_at": None,
+        }
+
     read_by = list(message.read_by or [])
     newly_read = user.id not in read_by
     read_at = datetime.now(timezone.utc)
@@ -507,6 +575,142 @@ async def set_message_reaction(
     return reaction_data
 
 
+@router.get("/{conversation_id}/pinned", summary="List pinned messages in a conversation")
+async def list_pinned_messages(
+    conversation_id: str,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    conversation = await is_member(db, conversation_id, user)
+    now = datetime.now(timezone.utc)
+    rows = (
+        await db.execute(
+            select(Message)
+            .where(
+                Message.conversation_id == conversation.id,
+                Message.is_pinned.is_(True),
+                Message.is_deleted.is_(False),
+                Message.is_deleted_for_everyone.is_(False),
+                or_(Message.expires_at.is_(None), Message.expires_at > now),
+            )
+            .order_by(Message.pinned_at.desc(), Message.created_at.desc())
+        )
+    ).scalars().all()
+    visible = [m for m in rows if user.id not in [str(x) for x in (m.deleted_for_user_ids or [])]]
+    items = [await detailed_message_response(db, m, user.id) for m in visible]
+    return {"items": items}
+
+
+@router.post("/{message_id}/pin", summary="Pin a message in its conversation")
+async def pin_message(
+    message_id: str,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    msg_uuid = parse_uuid(message_id, "message_id")
+    message = (await db.execute(select(Message).where(Message.id == msg_uuid))).scalar_one_or_none()
+    if not message:
+        raise HTTPException(status_code=404, detail={"code": "MESSAGE_NOT_FOUND", "message": "Message not found"})
+    await is_member(db, message.conversation_id, user)
+    if is_deleted_for_everyone(message) or user.id in (message.deleted_for_user_ids or []):
+        raise HTTPException(status_code=400, detail={"code": "MESSAGE_DELETED", "message": "Deleted messages cannot be pinned"})
+    now = datetime.now(timezone.utc)
+    message.is_pinned = True
+    message.pinned_at = now
+    message.pinned_by = user.id
+    await db.commit()
+    await db.refresh(message)
+    payload = await detailed_message_response(db, message, user.id)
+    await manager.broadcast(message.conversation_id, {"event": "message.pinned", "data": payload})
+    return payload
+
+
+@router.delete("/{message_id}/pin", summary="Unpin a message in its conversation")
+async def unpin_message(
+    message_id: str,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    msg_uuid = parse_uuid(message_id, "message_id")
+    message = (await db.execute(select(Message).where(Message.id == msg_uuid))).scalar_one_or_none()
+    if not message:
+        raise HTTPException(status_code=404, detail={"code": "MESSAGE_NOT_FOUND", "message": "Message not found"})
+    await is_member(db, message.conversation_id, user)
+    message.is_pinned = False
+    message.pinned_at = None
+    message.pinned_by = None
+    await db.commit()
+    await db.refresh(message)
+    payload = await detailed_message_response(db, message, user.id)
+    await manager.broadcast(message.conversation_id, {"event": "message.unpinned", "data": payload})
+    return payload
+
+
+@router.post("/{message_id}/save", status_code=201, summary="Star/save a message for later")
+async def save_message(
+    message_id: str,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    msg_uuid = parse_uuid(message_id, "message_id")
+    message = (await db.execute(select(Message).where(Message.id == msg_uuid))).scalar_one_or_none()
+    if not message:
+        raise HTTPException(status_code=404, detail={"code": "MESSAGE_NOT_FOUND", "message": "Message not found"})
+    await is_member(db, message.conversation_id, user)
+    if is_deleted_for_everyone(message) or user.id in (message.deleted_for_user_ids or []):
+        raise HTTPException(status_code=400, detail={"code": "MESSAGE_DELETED", "message": "Deleted messages cannot be saved"})
+    existing = (
+        await db.execute(
+            select(SavedMessage).where(SavedMessage.user_id == user.id, SavedMessage.message_id == message.id)
+        )
+    ).scalar_one_or_none()
+    if not existing:
+        existing = SavedMessage(user_id=user.id, message_id=message.id, created_at=datetime.now(timezone.utc))
+        db.add(existing)
+        await db.commit()
+    return {"message_id": message.id, "is_saved": True}
+
+
+@router.delete("/{message_id}/save", summary="Remove a message from saved/starred messages")
+async def unsave_message(
+    message_id: str,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    msg_uuid = parse_uuid(message_id, "message_id")
+    await db.execute(
+        delete(SavedMessage).where(SavedMessage.user_id == user.id, SavedMessage.message_id == msg_uuid)
+    )
+    await db.commit()
+    return {"message_id": msg_uuid, "is_saved": False}
+
+
+@router.post("/{message_id}/forward", status_code=201, summary="Forward a message to another conversation")
+async def forward_message(
+    message_id: str,
+    payload: ForwardMessageRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    msg_uuid = parse_uuid(message_id, "message_id")
+    source_msg = (await db.execute(select(Message).where(Message.id == msg_uuid))).scalar_one_or_none()
+    if not source_msg:
+        raise HTTPException(status_code=404, detail={"code": "MESSAGE_NOT_FOUND", "message": "Message not found"})
+    await is_member(db, source_msg.conversation_id, user)
+    if is_deleted_for_everyone(source_msg) or user.id in (source_msg.deleted_for_user_ids or []):
+        raise HTTPException(status_code=400, detail={"code": "MESSAGE_DELETED", "message": "Deleted messages cannot be forwarded"})
+
+    target_conv = await is_member(db, payload.target_conversation_id, user)
+    return await create_message(
+        db,
+        target_conv,
+        user,
+        source_msg.content,
+        message_type=source_msg.message_type if source_msg.message_type in ("text", "attachment", "voice") else "text",
+        attachment_id=source_msg.attachment_id,
+    )
+
+
 @router.delete("/{message_id}/reactions", summary="Remove my reaction from a message")
 async def remove_message_reaction(
     message_id: str,
@@ -529,3 +733,139 @@ async def remove_message_reaction(
     }
     await manager.broadcast(message.conversation_id, {"event": "message.reaction", "data": reaction_data})
     return reaction_data
+
+
+@router.get("/{conversation_id}/pinned", summary="List pinned messages in a conversation")
+async def list_pinned_messages(
+    conversation_id: str,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    conversation = await is_member(db, conversation_id, user)
+    now = datetime.now(timezone.utc)
+    rows = (
+        await db.execute(
+            select(Message)
+            .where(
+                Message.conversation_id == conversation.id,
+                Message.is_pinned.is_(True),
+                Message.is_deleted.is_(False),
+                Message.is_deleted_for_everyone.is_(False),
+                or_(Message.expires_at.is_(None), Message.expires_at > now),
+            )
+            .order_by(Message.pinned_at.desc(), Message.created_at.desc())
+        )
+    ).scalars().all()
+    visible = [m for m in rows if user.id not in [str(x) for x in (m.deleted_for_user_ids or [])]]
+    items = [await detailed_message_response(db, m, user.id) for m in visible]
+    return {"items": items}
+
+
+@router.post("/{message_id}/pin", summary="Pin a message in its conversation")
+async def pin_message(
+    message_id: str,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    msg_uuid = parse_uuid(message_id, "message_id")
+    message = (await db.execute(select(Message).where(Message.id == msg_uuid))).scalar_one_or_none()
+    if not message:
+        raise HTTPException(status_code=404, detail={"code": "MESSAGE_NOT_FOUND", "message": "Message not found"})
+    await is_member(db, message.conversation_id, user)
+    if is_deleted_for_everyone(message) or user.id in (message.deleted_for_user_ids or []):
+        raise HTTPException(status_code=400, detail={"code": "MESSAGE_DELETED", "message": "Deleted messages cannot be pinned"})
+    now = datetime.now(timezone.utc)
+    message.is_pinned = True
+    message.pinned_at = now
+    message.pinned_by = user.id
+    await db.commit()
+    await db.refresh(message)
+    payload = await detailed_message_response(db, message, user.id)
+    await manager.broadcast(message.conversation_id, {"event": "message.pinned", "data": payload})
+    return payload
+
+
+@router.delete("/{message_id}/pin", summary="Unpin a message in its conversation")
+async def unpin_message(
+    message_id: str,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    msg_uuid = parse_uuid(message_id, "message_id")
+    message = (await db.execute(select(Message).where(Message.id == msg_uuid))).scalar_one_or_none()
+    if not message:
+        raise HTTPException(status_code=404, detail={"code": "MESSAGE_NOT_FOUND", "message": "Message not found"})
+    await is_member(db, message.conversation_id, user)
+    message.is_pinned = False
+    message.pinned_at = None
+    message.pinned_by = None
+    await db.commit()
+    await db.refresh(message)
+    payload = await detailed_message_response(db, message, user.id)
+    await manager.broadcast(message.conversation_id, {"event": "message.unpinned", "data": payload})
+    return payload
+
+
+@router.post("/{message_id}/save", status_code=201, summary="Star/save a message for later")
+async def save_message(
+    message_id: str,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    msg_uuid = parse_uuid(message_id, "message_id")
+    message = (await db.execute(select(Message).where(Message.id == msg_uuid))).scalar_one_or_none()
+    if not message:
+        raise HTTPException(status_code=404, detail={"code": "MESSAGE_NOT_FOUND", "message": "Message not found"})
+    await is_member(db, message.conversation_id, user)
+    if is_deleted_for_everyone(message) or user.id in (message.deleted_for_user_ids or []):
+        raise HTTPException(status_code=400, detail={"code": "MESSAGE_DELETED", "message": "Deleted messages cannot be saved"})
+    existing = (
+        await db.execute(
+            select(SavedMessage).where(SavedMessage.user_id == user.id, SavedMessage.message_id == message.id)
+        )
+    ).scalar_one_or_none()
+    if not existing:
+        existing = SavedMessage(user_id=user.id, message_id=message.id, created_at=datetime.now(timezone.utc))
+        db.add(existing)
+        await db.commit()
+    return {"message_id": message.id, "is_saved": True}
+
+
+@router.delete("/{message_id}/save", summary="Remove a message from saved/starred messages")
+async def unsave_message(
+    message_id: str,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    msg_uuid = parse_uuid(message_id, "message_id")
+    await db.execute(
+        delete(SavedMessage).where(SavedMessage.user_id == user.id, SavedMessage.message_id == msg_uuid)
+    )
+    await db.commit()
+    return {"message_id": msg_uuid, "is_saved": False}
+
+
+@router.post("/{message_id}/forward", status_code=201, summary="Forward a message to another conversation")
+async def forward_message(
+    message_id: str,
+    payload: ForwardMessageRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    msg_uuid = parse_uuid(message_id, "message_id")
+    source_msg = (await db.execute(select(Message).where(Message.id == msg_uuid))).scalar_one_or_none()
+    if not source_msg:
+        raise HTTPException(status_code=404, detail={"code": "MESSAGE_NOT_FOUND", "message": "Message not found"})
+    await is_member(db, source_msg.conversation_id, user)
+    if is_deleted_for_everyone(source_msg) or user.id in (source_msg.deleted_for_user_ids or []):
+        raise HTTPException(status_code=400, detail={"code": "MESSAGE_DELETED", "message": "Deleted messages cannot be forwarded"})
+
+    target_conv = await is_member(db, payload.target_conversation_id, user)
+    return await create_message(
+        db,
+        target_conv,
+        user,
+        source_msg.content,
+        message_type=source_msg.message_type if source_msg.message_type in ("text", "attachment", "voice") else "text",
+        attachment_id=source_msg.attachment_id,
+    )

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { AlertCircle, Check, CheckCheck, Clock3, Copy, Forward, MoreHorizontal, Pencil, Pin, Reply, SmilePlus, Trash2 } from "lucide-react";
+import { AlertCircle, Check, CheckCheck, Clock3, Copy, Forward, MoreHorizontal, Pencil, Pin, PinOff, Reply, SmilePlus, Star, Trash2 } from "lucide-react";
 import Avatar from "./Avatar";
 import AttachmentPreview from "./AttachmentPreview";
 import ReactionPicker from "./ReactionPicker";
@@ -25,13 +25,20 @@ function formatRemaining(expiresAt) {
   return `${Math.ceil(diffSec / 86400)}d`;
 }
 
-export default function MessageBubble({ message, outgoing, isGroup, currentUser, participants = [], onReply, onEdit, onDelete, onCopy, onReact, onRead }) {
+export default function MessageBubble({ message, outgoing, isGroup, currentUser, participants = [], onReply, onEdit, onDelete, onCopy, onReact, onRead, onForward, onPin, onSave }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [reactionPickerOpen, setReactionPickerOpen] = useState(false);
+  const [, setTick] = useState(0);
   const menuRef = useRef(null);
   const rowRef = useRef(null);
   const readSent = useRef(false);
   const deletedForEveryone = message.is_deleted_for_everyone || message.is_deleted;
+
+  useEffect(() => {
+    if (!message.expires_at || deletedForEveryone) return undefined;
+    const timer = setInterval(() => setTick((t) => t + 1), 30000);
+    return () => clearInterval(timer);
+  }, [message.expires_at, deletedForEveryone]);
 
   useEffect(() => {
     readSent.current = false;
@@ -49,14 +56,7 @@ export default function MessageBubble({ message, outgoing, isGroup, currentUser,
     }, { threshold: 0.25 });
     if (rowRef.current) observer.observe(rowRef.current);
     document.addEventListener("visibilitychange", markVisibleAsRead);
-    if (message.message_type === "system") {
-    return (
-      <div className="system-message-row" role="status">
-        <span className="system-message-pill">{message.content}</span>
-      </div>
-    );
-  }
-  return () => {
+    return () => {
       observer.disconnect();
       document.removeEventListener("visibilitychange", markVisibleAsRead);
     };
@@ -70,14 +70,7 @@ export default function MessageBubble({ message, outgoing, isGroup, currentUser,
       }
     };
     document.addEventListener("pointerdown", closeOnOutsideClick);
-    if (message.message_type === "system") {
-    return (
-      <div className="system-message-row" role="status">
-        <span className="system-message-pill">{message.content}</span>
-      </div>
-    );
-  }
-  return () => document.removeEventListener("pointerdown", closeOnOutsideClick);
+    return () => document.removeEventListener("pointerdown", closeOnOutsideClick);
   }, []);
   const receiptTimes = message.delivery_status === "read"
     ? Object.values(message.read_timestamps || {})
@@ -115,7 +108,7 @@ export default function MessageBubble({ message, outgoing, isGroup, currentUser,
     );
   }
   return (
-    <article ref={rowRef} className={`message-row ${outgoing ? "mine" : "theirs"}`}>
+    <article id={`msg-${message.id}`} ref={rowRef} className={`message-row ${outgoing ? "mine" : "theirs"}`}>
       {!outgoing && isGroup && <Avatar person={message.sender} className="sender-avatar" />}
       <div className={`message ${outgoing ? "outgoing" : "incoming"} ${deletedForEveryone ? "deleted-message" : ""}`} onContextMenu={(event) => { event.preventDefault(); if (!deletedForEveryone) setMenuOpen(true); }}>
         {isGroup && <span className="sender-name">{message.sender?.full_name || (outgoing ? currentUser.full_name : "Unavailable user")}</span>}
@@ -133,6 +126,16 @@ export default function MessageBubble({ message, outgoing, isGroup, currentUser,
           ? <AttachmentPreview attachment={message.attachment} />
           : <p>{message.content}</p>}
         <div className="message-meta">
+          {!deletedForEveryone && message.is_pinned && (
+            <small className="pinned-badge" title="Pinned message">
+              <Pin size={10} /> Pinned
+            </small>
+          )}
+          {!deletedForEveryone && message.is_saved && (
+            <small className="saved-badge" title="Saved message">
+              <Star size={10} fill="currentColor" />
+            </small>
+          )}
           {!deletedForEveryone && message.expires_at && (
             <small className="disappearing-badge" title={`Expires at ${messageTime(message.expires_at)} IST`}>
               ⏳ {formatRemaining(message.expires_at)}
@@ -148,14 +151,7 @@ export default function MessageBubble({ message, outgoing, isGroup, currentUser,
               const names = reaction.users.map((id) => id === currentUser.id
                 ? "You"
                 : participants.find((person) => person.id === id)?.full_name || "Unavailable user");
-              if (message.message_type === "system") {
-    return (
-      <div className="system-message-row" role="status">
-        <span className="system-message-pill">{message.content}</span>
-      </div>
-    );
-  }
-  return (
+              return (
                 <button
                   type="button"
                   key={reaction.emoji}
@@ -179,10 +175,15 @@ export default function MessageBubble({ message, outgoing, isGroup, currentUser,
             {menuOpen && (
               <div className="message-menu">
                 <button type="button" onClick={() => { onReply(message); setMenuOpen(false); }}><Reply size={14} /> Reply</button>
-                <button type="button" disabled title="Forwarding is not available yet"><Forward size={14} /> Forward</button>
+                <button type="button" onClick={() => { onForward?.(message); setMenuOpen(false); }}><Forward size={14} /> Forward</button>
                 {message.content && <button type="button" onClick={() => { onCopy(message); setMenuOpen(false); }}><Copy size={14} /> Copy text</button>}
                 <button type="button" onClick={() => { setReactionPickerOpen(true); setMenuOpen(false); }}><SmilePlus size={14} /> React</button>
-                <button type="button" disabled title="Pinning is not available yet"><Pin size={14} /> Pin</button>
+                <button type="button" onClick={() => { onPin?.(message); setMenuOpen(false); }}>
+                  {message.is_pinned ? <><PinOff size={14} /> Unpin</> : <><Pin size={14} /> Pin</>}
+                </button>
+                <button type="button" onClick={() => { onSave?.(message); setMenuOpen(false); }}>
+                  <Star size={14} fill={message.is_saved ? "currentColor" : "none"} /> {message.is_saved ? "Unsave" : "Save"}
+                </button>
                 {outgoing && message.message_type === "text" && <button type="button" onClick={() => { onEdit(message); setMenuOpen(false); }}><Pencil size={14} /> Edit</button>}
                 <button type="button" className="danger-action" onClick={() => { onDelete(message); setMenuOpen(false); }}><Trash2 size={14} /> Delete</button>
               </div>

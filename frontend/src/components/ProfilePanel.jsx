@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
-import { Ban, Download, FileText, Image, Link2, ShieldCheck, Timer, Users, X } from "lucide-react";
+import { Ban, Download, FileText, Image, Link2, Palette, ShieldCheck, Timer, Users, X } from "lucide-react";
 import Avatar from "./Avatar";
 import api from "../api";
+import ChatCustomizationDialog from "./ChatCustomizationDialog";
 import DisappearingMessagesDialog, { formatDisappearingLabel } from "./DisappearingMessagesDialog";
 
 function formatSize(bytes = 0) {
@@ -29,15 +30,37 @@ async function downloadFile(attachment) {
   URL.revokeObjectURL(url);
 }
 
-export default function ProfilePanel({ conversation, person, isOpen, onClose, onConversationUpdated, onBlockChanged }) {
+export default function ProfilePanel({ conversation, person, isOpen, onClose, onConversationUpdated, onPreferencesUpdated, onBlockChanged }) {
   const [attachments, setAttachments] = useState([]);
+  const [mediaFilter, setMediaFilter] = useState("all");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [disappearingOpen, setDisappearingOpen] = useState(false);
+  const [customOpen, setCustomOpen] = useState(false);
+  const [disappearingBusy, setDisappearingBusy] = useState(false);
   const [blockConfirmOpen, setBlockConfirmOpen] = useState(false);
   const [blockBusy, setBlockBusy] = useState(false);
   const isGroup = (conversation?.conversation_type || conversation?.type) === "group";
   const members = conversation?.participant_details || [];
+  const disappearingDuration = conversation?.disappearing_duration_seconds || 0;
+  const disappearingEnabled = disappearingDuration > 0;
+
+  const toggleDisappearing24h = async () => {
+    if (!conversation?.id || disappearingBusy) return;
+    setDisappearingBusy(true);
+    setError("");
+    const nextDuration = disappearingEnabled ? 0 : 86400;
+    try {
+      const { data } = await api.put(`/conversations/${conversation.id}/disappearing-messages`, {
+        duration_seconds: nextDuration,
+      });
+      onConversationUpdated?.(data);
+    } catch (err) {
+      setError(err.response?.data?.detail?.message || "Could not update disappearing messages.");
+    } finally {
+      setDisappearingBusy(false);
+    }
+  };
 
   useEffect(() => {
     let active = true;
@@ -88,14 +111,42 @@ export default function ProfilePanel({ conversation, person, isOpen, onClose, on
           <div className="disappearing-summary-row">
             <span>
               <Timer size={15} />
-              <b>{formatDisappearingLabel(conversation?.disappearing_duration_seconds)}</b>
+              <b>{disappearingEnabled ? `ON (${formatDisappearingLabel(disappearingDuration)})` : "OFF"}</b>
             </span>
-            <button type="button" className="secondary-button" onClick={() => setDisappearingOpen(true)}>
-              Configure
+            <div className="disappearing-actions">
+              <button
+                type="button"
+                role="switch"
+                aria-checked={disappearingEnabled}
+                aria-label="Toggle 24-hour disappearing messages"
+                className={`disappearing-toggle-btn ${disappearingEnabled ? "on" : "off"}`}
+                disabled={disappearingBusy}
+                onClick={toggleDisappearing24h}
+              >
+                {disappearingBusy ? "Saving…" : disappearingEnabled ? "ON" : "OFF"}
+              </button>
+              <button type="button" className="secondary-button" disabled={disappearingBusy} onClick={() => setDisappearingOpen(true)}>
+                Configure
+              </button>
+            </div>
+          </div>
+          <small className="privacy-subnote">
+            Messages sent in this conversation will disappear after 24 hours when enabled. Existing messages are unchanged.
+          </small>
+        </section>
+        <section className="profile-section privacy-section">
+          <h3>Chat customization</h3>
+          <div className="disappearing-summary-row">
+            <span>
+              <Palette size={15} />
+              <b>{conversation?.preferences?.wallpaper && conversation.preferences.wallpaper !== "default" ? conversation.preferences.wallpaper : "Default theme"}</b>
+            </span>
+            <button type="button" className="secondary-button" onClick={() => setCustomOpen(true)}>
+              Customize
             </button>
           </div>
           <small className="privacy-subnote">
-            Off by default. New messages expire for {isGroup ? "all group members" : "both participants"} when enabled.
+            Wallpaper, bubble style, font size, and notification preferences for your view only.
           </small>
         </section>
         {!isGroup && person && (
@@ -134,10 +185,28 @@ export default function ProfilePanel({ conversation, person, isOpen, onClose, on
           </section>
         )}
         <section className="profile-section shared-section">
-          <h3>Shared files <span>{attachments.length}</span></h3>
+          <h3>Shared media &amp; files <span>{attachments.length}</span></h3>
+          <div className="media-filter-tabs">
+            {["all", "media", "files"].map((tab) => (
+              <button
+                key={tab}
+                type="button"
+                className={mediaFilter === tab ? "active" : ""}
+                onClick={() => setMediaFilter(tab)}
+              >
+                {tab === "all" ? "All" : tab === "media" ? "Media" : "Files"}
+              </button>
+            ))}
+          </div>
           {loading && <div className="skeleton-list"><i /><i /><i /></div>}
           {error && <p className="attachment-error">{error}</p>}
-          {!loading && !error && attachments.map((attachment) => (
+          {!loading && !error && attachments
+            .filter((att) => {
+              if (mediaFilter === "media") return /^(image|video|audio)\//.test(att.mime_type || "");
+              if (mediaFilter === "files") return !/^(image|video|audio)\//.test(att.mime_type || "");
+              return true;
+            })
+            .map((attachment) => (
             <button type="button" className="shared-file" key={attachment.id} onClick={() => downloadFile(attachment).catch(() => setError("Download failed. Please try again."))}>
               <span className="file-icon">{attachment.mime_type?.startsWith("image/") ? <Image size={18} /> : <FileText size={18} />}</span>
               <span><b>{attachment.original_filename}</b><small>{formatSize(attachment.file_size)}{attachment.uploaded_at ? ` · ${formatIST(attachment.uploaded_at)} IST` : ""}</small></span>
@@ -147,6 +216,13 @@ export default function ProfilePanel({ conversation, person, isOpen, onClose, on
           {!loading && !error && attachments.length === 0 && <div className="shared-empty"><Link2 size={17} /><span>No files shared yet</span></div>}
         </section>
       </aside>
+      {customOpen && conversation && (
+        <ChatCustomizationDialog
+          conversation={conversation}
+          onClose={() => setCustomOpen(false)}
+          onSaved={(prefs) => onPreferencesUpdated?.(prefs)}
+        />
+      )}
       {disappearingOpen && conversation && (
         <DisappearingMessagesDialog
           conversation={conversation}

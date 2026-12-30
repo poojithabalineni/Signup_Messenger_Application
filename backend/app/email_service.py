@@ -4,6 +4,7 @@ from email.message import EmailMessage
 from fastapi import HTTPException
 from starlette.concurrency import run_in_threadpool
 from app.config import settings
+from app.exceptions import EmailDeliveryError
 
 logger = logging.getLogger(__name__)
 
@@ -33,26 +34,35 @@ def _send_smtp_email_sync(recipient: str, subject: str, text_body: str, html_bod
 
 async def send_email(recipient: str, subject: str, text_body: str, html_body: str) -> None:
     if not settings.smtp_host or not settings.smtp_from_email:
-        raise HTTPException(
+        raise EmailDeliveryError(
             status_code=503,
-            detail={
-                "code": "SMTP_NOT_CONFIGURED",
-                "message": "Email delivery is not configured on the server. Please set SMTP_HOST, SMTP_PORT, SMTP_USERNAME, SMTP_PASSWORD, and SMTP_FROM_EMAIL.",
-            },
+            code="SMTP_NOT_CONFIGURED",
+            message="Email delivery is not configured on the server. Please set SMTP_HOST, SMTP_PORT, SMTP_USERNAME, SMTP_PASSWORD, and SMTP_FROM_EMAIL.",
         )
     try:
         await run_in_threadpool(_send_smtp_email_sync, recipient, subject, text_body, html_body)
-    except HTTPException:
-        raise
-    except Exception as exc:
-        logger.exception("Failed to send email to %s", recipient)
-        raise HTTPException(
-            status_code=502,
-            detail={
-                "code": "EMAIL_DELIVERY_FAILED",
-                "message": "Failed to deliver email via SMTP. Please check your email address or SMTP configuration.",
-            },
+    except smtplib.SMTPAuthenticationError as exc:
+        logger.error("SMTP authentication failed while sending email")
+        raise EmailDeliveryError(
+            message="Email server authentication failed. Please contact the administrator.",
         ) from exc
+    except smtplib.SMTPRecipientsRefused as exc:
+        logger.warning("SMTP recipient refused for %s", recipient)
+        raise EmailDeliveryError(
+            status_code=400,
+            code="INVALID_RECIPIENT_EMAIL",
+            message="The recipient email address was rejected by the mail server.",
+        ) from exc
+    except (smtplib.SMTPConnectError, smtplib.SMTPServerDisconnected, TimeoutError, OSError) as exc:
+        logger.error("SMTP connection/network error (%s) sending to %s", type(exc).__name__, recipient)
+        raise EmailDeliveryError(
+            status_code=503,
+            code="EMAIL_SERVICE_UNAVAILABLE",
+            message="Email server is temporarily unreachable. Please try again shortly.",
+        ) from exc
+    except (smtplib.SMTPDataError, smtplib.SMTPException) as exc:
+        logger.exception("SMTP protocol error sending email to %s", recipient)
+        raise EmailDeliveryError() from exc
 
 
 async def send_otp_email(recipient: str, otp_code: str) -> None:

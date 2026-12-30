@@ -1,4 +1,5 @@
 import hashlib
+import logging
 import mimetypes
 import secrets
 from datetime import datetime, timezone
@@ -8,10 +9,12 @@ from typing import Optional
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from sqlalchemy import delete, select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.database import get_db
+from app.exceptions import AttachmentUploadError
 from app.models import Attachment, Message, User
 from app.routers.blocks import ensure_not_blocked_in_conversation
 from app.routers.conversations import is_member
@@ -22,6 +25,7 @@ from app.websocket_manager import manager
 
 router = APIRouter(prefix="/api/attachments", tags=["ATTACHMENTS"])
 message_attachments_router = APIRouter(prefix="/api/messages", tags=["ATTACHMENTS"])
+logger = logging.getLogger(__name__)
 
 ALLOWED_FILE_TYPES = {
     ".jpg": {"image/jpeg", "image/jpg"},
@@ -168,6 +172,7 @@ async def store_attachment(
     path = settings.upload_dir.resolve() / stored_name
     digest = hashlib.sha256()
     file_size = 0
+    max_size = settings.max_voice_size if is_voice else settings.max_upload_size
     try:
         with path.open("xb") as destination:
             while True:
@@ -175,7 +180,7 @@ async def store_attachment(
                 if not chunk:
                     break
                 file_size += len(chunk)
-                if file_size > settings.max_upload_size:
+                if file_size > max_size:
                     raise HTTPException(
                         status_code=413,
                         detail={"code": "FILE_TOO_LARGE", "message": "File exceeds the configured upload limit"},
@@ -226,7 +231,22 @@ async def store_attachment(
             "upload_status": "completed",
             "message": message,
         }
-    except Exception:
+    except HTTPException:
+        if path.exists():
+            path.unlink()
+        raise
+    except OSError as exc:
+        logger.exception("File storage I/O error in conversation %s", conversation.id)
+        if path.exists():
+            path.unlink()
+        raise AttachmentUploadError(
+            message="File storage is temporarily unavailable.",
+            code="STORAGE_ERROR",
+            status_code=500,
+        ) from exc
+    except SQLAlchemyError:
+        await db.rollback()
+        logger.exception("Database error while saving %s attachment in conversation %s", "voice" if is_voice else "file", conversation.id)
         if path.exists():
             path.unlink()
         raise
@@ -309,6 +329,7 @@ async def list_conversation_attachments(
     db: AsyncSession = Depends(get_db),
 ):
     conv = await is_member(db, conversation_id, user)
+    now = datetime.now(timezone.utc)
     rows = (
         await db.execute(
             select(Attachment)
@@ -316,7 +337,15 @@ async def list_conversation_attachments(
             .order_by(Attachment.uploaded_at.desc())
         )
     ).scalars().all()
-    return {"items": [await attachment_response(db, item) for item in rows]}
+    visible = []
+    for item in rows:
+        linked = (
+            await db.execute(select(Message).where(Message.attachment_id == item.id))
+        ).scalars().all()
+        if linked and all(m.expires_at is not None and m.expires_at <= now for m in linked):
+            continue
+        visible.append(await attachment_response(db, item))
+    return {"items": visible}
 
 
 async def _ensure_attachment_not_expired(db: AsyncSession, attachment_id: str) -> None:

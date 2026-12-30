@@ -1,8 +1,12 @@
 from collections.abc import AsyncGenerator
+import logging
 from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase
 from app.config import settings
+
+logger = logging.getLogger(__name__)
 
 engine = create_async_engine(
     settings.database_url,
@@ -23,7 +27,11 @@ class Base(DeclarativeBase):
 
 async def get_db() -> AsyncGenerator[AsyncSession, None]:
     async with AsyncSessionLocal() as session:
-        yield session
+        try:
+            yield session
+        except SQLAlchemyError:
+            await session.rollback()
+            raise
 
 
 SCHEMA_MIGRATIONS = [
@@ -34,17 +42,29 @@ SCHEMA_MIGRATIONS = [
     "ALTER TABLE conversations ADD COLUMN IF NOT EXISTS disappearing_updated_at TIMESTAMPTZ",
     "ALTER TABLE messages ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ",
     "CREATE INDEX IF NOT EXISTS ix_messages_expires_at ON messages (expires_at)",
+    "ALTER TABLE users ADD COLUMN IF NOT EXISTS about VARCHAR(300)",
+    "ALTER TABLE users ADD COLUMN IF NOT EXISTS last_seen_visibility VARCHAR(20) NOT NULL DEFAULT 'everyone'",
+    "ALTER TABLE users ADD COLUMN IF NOT EXISTS online_status_visibility VARCHAR(20) NOT NULL DEFAULT 'everyone'",
+    "ALTER TABLE users ADD COLUMN IF NOT EXISTS profile_picture_visibility VARCHAR(20) NOT NULL DEFAULT 'everyone'",
+    "ALTER TABLE users ADD COLUMN IF NOT EXISTS read_receipts_enabled BOOLEAN NOT NULL DEFAULT TRUE",
+    "ALTER TABLE messages ADD COLUMN IF NOT EXISTS is_pinned BOOLEAN NOT NULL DEFAULT FALSE",
+    "ALTER TABLE messages ADD COLUMN IF NOT EXISTS pinned_at TIMESTAMPTZ",
+    "ALTER TABLE messages ADD COLUMN IF NOT EXISTS pinned_by VARCHAR(36)",
 ]
 
 
 async def connect_db():
     import app.models  # noqa: F401 - register ORM models with Base.metadata
-    async with engine.begin() as conn:
-        await conn.execute(text("SELECT 1"))
-        await conn.run_sync(Base.metadata.create_all)
-        if conn.dialect.name == "postgresql":
-            for stmt in SCHEMA_MIGRATIONS:
-                await conn.execute(text(stmt))
+    try:
+        async with engine.begin() as conn:
+            await conn.execute(text("SELECT 1"))
+            await conn.run_sync(Base.metadata.create_all)
+            if conn.dialect.name == "postgresql":
+                for stmt in SCHEMA_MIGRATIONS:
+                    await conn.execute(text(stmt))
+    except SQLAlchemyError:
+        logger.exception("Database initialization failed during startup")
+        raise
 
 
 async def close_db():

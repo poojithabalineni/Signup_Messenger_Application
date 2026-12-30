@@ -302,6 +302,10 @@ export default function MessageComposer({
 
   const sendVoice = async () => {
     if (!recordedVoice || !onSendVoice || sendingVoice) return;
+    if (!recordedVoice.blob || recordedVoice.blob.size === 0) {
+      setVoiceError("Cannot send an empty voice recording.");
+      return;
+    }
     setSendingVoice(true);
     setVoiceError("");
     try {
@@ -309,8 +313,9 @@ export default function MessageComposer({
       URL.revokeObjectURL(recordedVoice.url);
       setRecordedVoice(null);
       setPreviewPlaying(false);
-    } catch {
-      setVoiceError("Failed to send voice message.");
+    } catch (err) {
+      const msg = err?.response?.data?.detail?.message || "Failed to send voice message. Please try again.";
+      setVoiceError(msg);
     } finally {
       setSendingVoice(false);
     }
@@ -369,7 +374,7 @@ export default function MessageComposer({
             <button type="button" className="composer-tool" disabled={sendingVoice} onClick={cancelRecording} title="Discard voice message" aria-label="Discard voice message">
               <Trash2 size={18} />
             </button>
-            <button type="button" className="send-button" disabled={sendingVoice || connection !== "connected"} onClick={sendVoice} title="Send voice message" aria-label="Send voice message">
+            <button type="button" className="send-button" disabled={sendingVoice || disabled} onClick={sendVoice} title={sendingVoice ? "Sending voice message…" : "Send voice message"} aria-label="Send voice message">
               <Send size={17} />
             </button>
           </div>

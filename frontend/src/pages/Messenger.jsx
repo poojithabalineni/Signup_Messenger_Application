@@ -1,14 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Archive, ArchiveRestore, ArrowLeft, CalendarClock, Info, Search, Users, X } from "lucide-react";
+import { Archive, ArchiveRestore, ArrowLeft, CalendarClock, Info, Pin, Search, Timer, Users, X } from "lucide-react";
 import api from "../api";
 import Avatar from "../components/Avatar";
 import ConversationSidebar from "../components/ConversationSidebar";
 import CreateGroupDialog from "../components/CreateGroupDialog";
 import DeleteMessageDialog from "../components/DeleteMessageDialog";
+import ForwardMessageDialog from "../components/ForwardMessageDialog";
 import MessageComposer from "../components/MessageComposer";
 import MessageList from "../components/MessageList";
+import PinnedMessagesDialog from "../components/PinnedMessagesDialog";
 import ProfilePanel from "../components/ProfilePanel";
+import { formatDisappearingLabel } from "../components/DisappearingMessagesDialog";
 import ProfileSettingsDialog from "../components/ProfileSettingsDialog";
+import SavedMessagesDialog from "../components/SavedMessagesDialog";
 import ScheduleMessageDialog from "../components/ScheduleMessageDialog";
 import ScheduledMessagesDialog from "../components/ScheduledMessagesDialog";
 
@@ -61,7 +65,11 @@ export default function Messenger({ user, onLogout, onUserUpdate }) {
   const [replyTo, setReplyTo] = useState(null);
   const [editing, setEditing] = useState(null);
   const [messageSearch, setMessageSearch] = useState("");
+  const [dateSearch, setDateSearch] = useState("");
   const [findOpen, setFindOpen] = useState(false);
+  const [pinnedOpen, setPinnedOpen] = useState(false);
+  const [forwardTarget, setForwardTarget] = useState(null);
+  const [savedOpen, setSavedOpen] = useState(false);
   const [dark, setDark] = useState(() => localStorage.getItem("lan_theme") === "dark");
   const [mobileOpen, setMobileOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
@@ -277,6 +285,10 @@ export default function Messenger({ user, onLogout, onUserUpdate }) {
         } else if (payload.event === "message.reaction") {
           setMessages((current) => current.map((message) => message.id === data.message_id
             ? { ...message, reactions: data.reactions }
+            : message));
+        } else if (payload.event === "message.pinned" || payload.event === "message.unpinned") {
+          setMessages((current) => current.map((message) => message.id === data.id
+            ? { ...message, is_pinned: data.is_pinned, pinned_at: data.pinned_at, pinned_by: data.pinned_by }
             : message));
         } else if (payload.event === "conversation.disappearing_updated") {
           setConversations((current) => current.map((item) => item.id === data.conversation_id
@@ -500,20 +512,17 @@ export default function Messenger({ user, onLogout, onUserUpdate }) {
     setUpload({ name: "Voice message", progress: 0 });
     setError("");
     try {
-      await api.post("/attachments/voice", form, {
+      const { data } = await api.post("/attachments/voice", form, {
         onUploadProgress: (progress) => setUpload((current) => current && ({
           ...current,
           progress: progress.total ? Math.round((progress.loaded * 100) / progress.total) : 0,
         })),
       });
-      notify("Voice message sent");
-      try {
-        const { data } = await api.get(`/messages/${selected.id}`);
-        setMessages(data.items || []);
-        await loadConversations();
-      } catch {
-        setError("Voice message was sent, but the chat view could not be refreshed.");
+      if (data?.message) {
+        setMessages((current) => uniqueMessage(current, data.message));
       }
+      notify("Voice message sent");
+      loadConversations().catch(() => {});
     } catch (requestError) {
       setError(parseError(requestError, "Voice message upload failed."));
       throw requestError;
@@ -623,6 +632,54 @@ export default function Messenger({ user, onLogout, onUserUpdate }) {
     }
   };
 
+  const togglePinMessage = async (message) => {
+    try {
+      const { data } = message.is_pinned
+        ? await api.delete(`/messages/${message.id}/pin`)
+        : await api.post(`/messages/${message.id}/pin`);
+      setMessages((current) => current.map((item) => item.id === message.id ? { ...item, ...data } : item));
+      notify(data.is_pinned ? "Message pinned" : "Message unpinned");
+    } catch (requestError) {
+      setError(parseError(requestError, "Could not update pinned status."));
+    }
+  };
+
+  const toggleSaveMessage = async (message) => {
+    try {
+      const { data } = message.is_saved
+        ? await api.delete(`/messages/${message.id}/save`)
+        : await api.post(`/messages/${message.id}/save`);
+      setMessages((current) => current.map((item) => item.id === message.id ? { ...item, is_saved: data.is_saved } : item));
+      notify(data.is_saved ? "Message saved" : "Removed from saved messages");
+    } catch (requestError) {
+      setError(parseError(requestError, "Could not update saved status."));
+    }
+  };
+
+  const forwardMessage = async (messageId, targetConversationId) => {
+    await api.post(`/messages/${messageId}/forward`, { target_conversation_id: targetConversationId });
+    notify("Message forwarded");
+    loadConversations().catch(() => {});
+  };
+
+  const jumpToMessage = (messageId) => {
+    const el = document.getElementById(`msg-${messageId}`);
+    if (el) {
+      el.scrollIntoView({ behavior: "smooth", block: "center" });
+      el.classList.add("message-highlight");
+      setTimeout(() => el.classList.remove("message-highlight"), 1600);
+    }
+  };
+
+  const jumpToSavedConversation = (conversationId, messageId) => {
+    const target = conversations.find((c) => c.id === conversationId);
+    if (target) {
+      setSelected(target);
+      setMobileOpen(false);
+      setTimeout(() => jumpToMessage(messageId), 450);
+    }
+  };
+
   const loadScheduledMessages = useCallback(async (conversationId) => {
     if (!conversationId) {
       setScheduledItems([]);
@@ -686,6 +743,11 @@ export default function Messenger({ user, onLogout, onUserUpdate }) {
   const activePerson = personIn(selected, user.id);
   const isGroup = (selected?.conversation_type || selected?.type) === "group";
   const isMobileClass = mobileOpen ? "mobile-sidebar-open" : selected ? "has-chat" : "";
+  const pinnedMessages = messages.filter((m) => m.is_pinned && !m.is_deleted_for_everyone && !m.is_deleted);
+  const latestPinned = pinnedMessages[pinnedMessages.length - 1] || null;
+  const chatPrefs = selected?.preferences || {};
+  const chatPanelClass = `chat-panel wallpaper-${chatPrefs.wallpaper || "default"} bubble-${chatPrefs.bubble_style || "rounded"} font-${chatPrefs.font_size || "medium"}`;
+  const chatPanelStyle = chatPrefs.background_color ? { backgroundColor: chatPrefs.background_color } : undefined;
 
   return (
     <main className={`messenger ${dark ? "dark" : "light"} ${profileOpen ? "has-profile" : ""} ${isMobileClass}`}>
@@ -704,24 +766,44 @@ export default function Messenger({ user, onLogout, onUserUpdate }) {
         onNewChat={() => setSearch("")}
         onNewGroup={() => { setGroupError(""); setGroupOpen(true); }}
         onOpenProfileSettings={() => setSettingsOpen(true)}
+        onOpenSavedMessages={() => setSavedOpen(true)}
         mobileOpen={mobileOpen}
         loading={conversationsLoading}
       />
 
-      <section className="chat-panel">
+      <section className={chatPanelClass} style={chatPanelStyle}>
         {selected ? (
           <>
             <header className="chat-header">
               <button type="button" className="mobile-back icon-button" onClick={() => setMobileOpen(true)} title="Back to conversations" aria-label="Back to conversations"><ArrowLeft size={18} /></button>
               {activePerson ? <Avatar person={activePerson} className="header-avatar" /> : <div className="avatar header-avatar group-avatar"><Users size={19} /></div>}
               <div className="chat-contact">
-                <strong>{conversationName(selected, user.id)}</strong>
+                <div className="chat-contact-title-row">
+                  <strong>{conversationName(selected, user.id)}</strong>
+                  {selected.disappearing_duration_seconds > 0 && (
+                    <span className="header-disappearing-pill" title={`Disappearing messages ON (${formatDisappearingLabel(selected.disappearing_duration_seconds)})`}>
+                      <Timer size={12} /> {formatDisappearingLabel(selected.disappearing_duration_seconds)}
+                    </span>
+                  )}
+                </div>
                 <span className={activePerson?.status === "online" ? "presence-text online" : "presence-text"}>
                   {connection === "reconnecting" ? "Reconnecting…" : isGroup ? `${selected.participant_details?.length || selected.participants?.length || 0} members` : activePerson?.status === "online" ? "Online" : activePerson?.last_seen ? `Last seen ${new Date(activePerson.last_seen).toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit" })} IST` : "Offline"}
                 </span>
               </div>
-              {findOpen && <label className="message-search"><Search size={15} /><input value={messageSearch} onChange={(event) => setMessageSearch(event.target.value)} placeholder="Find in this chat" autoFocus /><button type="button" onClick={() => { setFindOpen(false); setMessageSearch(""); }} aria-label="Close search"><X size={15} /></button></label>}
+              {findOpen && (
+                <div className="message-search-group">
+                  <label className="message-search"><Search size={15} /><input value={messageSearch} onChange={(event) => setMessageSearch(event.target.value)} placeholder="Find in this chat" autoFocus /></label>
+                  <input type="date" className="message-date-filter" value={dateSearch} onChange={(e) => setDateSearch(e.target.value)} aria-label="Filter messages by date" />
+                  <button type="button" className="icon-button" onClick={() => { setFindOpen(false); setMessageSearch(""); setDateSearch(""); }} aria-label="Close search"><X size={15} /></button>
+                </div>
+              )}
               <div className="chat-header-actions">
+                {pinnedMessages.length > 0 && (
+                  <button type="button" className="icon-button scheduled-header-btn" title="Pinned messages" aria-label="Pinned messages" onClick={() => setPinnedOpen(true)}>
+                    <Pin size={18} />
+                    <span className="scheduled-badge">{pinnedMessages.length}</span>
+                  </button>
+                )}
                 <button type="button" className="icon-button scheduled-header-btn" title="Scheduled messages" aria-label="Scheduled messages" onClick={() => { loadScheduledMessages(selected.id); setScheduledListOpen(true); }}>
                   <CalendarClock size={18} />
                   {scheduledItems.length > 0 && <span className="scheduled-badge">{scheduledItems.length}</span>}
@@ -731,12 +813,27 @@ export default function Messenger({ user, onLogout, onUserUpdate }) {
                 <button type="button" className={profileOpen ? "icon-button active" : "icon-button"} title="Conversation details" aria-label="Conversation details" onClick={() => setProfileOpen((value) => !value)}><Info size={18} /></button>
               </div>
             </header>
+            {latestPinned && (
+              <div className="pinned-banner">
+                <button type="button" className="pinned-banner-jump" onClick={() => jumpToMessage(latestPinned.id)}>
+                  <Pin size={14} />
+                  <span>
+                    <b>Pinned message</b>
+                    <small>{latestPinned.content || latestPinned.attachment?.original_filename || "Voice message"}</small>
+                  </span>
+                </button>
+                <button type="button" className="secondary-button" onClick={() => setPinnedOpen(true)}>
+                  View all ({pinnedMessages.length})
+                </button>
+              </div>
+            )}
             {error && <div className="chat-alert" role="status"><span>{error}</span><button type="button" onClick={() => setError("")} aria-label="Dismiss error"><X size={15} /></button></div>}
             <div className="chat-body">
               <MessageList
                 messages={messages}
                 loading={messagesLoading}
                 query={messageSearch}
+                dateQuery={dateSearch}
                 user={user}
                 isGroup={isGroup}
                 onReply={(message) => { setReplyTo(message); setEditing(null); }}
@@ -745,6 +842,9 @@ export default function Messenger({ user, onLogout, onUserUpdate }) {
                 onCopy={copyMessage}
                 onReact={reactToMessage}
                 onRead={markMessageRead}
+                onForward={(message) => setForwardTarget(message)}
+                onPin={togglePinMessage}
+                onSave={toggleSaveMessage}
                 participants={selected.participant_details || []}
               />
               {typingUser && <div className="typing-indicator"><span className="typing-dots"><i /><i /><i /></span>{typingUser} is typing</div>}
@@ -795,7 +895,16 @@ export default function Messenger({ user, onLogout, onUserUpdate }) {
             setConversations((curr) => curr.map((item) => item.id === data.conversation_id
               ? { ...item, disappearing_duration_seconds: data.disappearing_duration_seconds }
               : item));
-            notify(data.disappearing_duration_seconds ? "Disappearing messages enabled" : "Disappearing messages turned off");
+            notify(
+              data.disappearing_duration_seconds
+                ? `Disappearing messages are now ON. New messages will disappear after ${formatDisappearingLabel(data.disappearing_duration_seconds)}.`
+                : "Disappearing messages are now OFF."
+            );
+          }}
+          onPreferencesUpdated={(prefs) => {
+            setSelected((curr) => curr ? { ...curr, preferences: prefs } : curr);
+            setConversations((curr) => curr.map((item) => item.id === selected.id ? { ...item, preferences: prefs } : item));
+            notify("Chat preferences saved");
           }}
           onBlockChanged={({ is_blocked_by_me }) => {
             setSelected((curr) => curr ? { ...curr, is_blocked_by_me } : curr);
@@ -834,6 +943,30 @@ export default function Messenger({ user, onLogout, onUserUpdate }) {
           onClose={() => setScheduledListOpen(false)}
           onUpdate={updateScheduledMessage}
           onDelete={deleteScheduledMessage}
+        />
+      )}
+      {pinnedOpen && selected && (
+        <PinnedMessagesDialog
+          items={pinnedMessages}
+          onClose={() => setPinnedOpen(false)}
+          onJump={jumpToMessage}
+          onUnpin={togglePinMessage}
+        />
+      )}
+      {forwardTarget && selected && (
+        <ForwardMessageDialog
+          message={forwardTarget}
+          conversations={conversations}
+          currentUserId={user.id}
+          currentConversationId={selected.id}
+          onClose={() => setForwardTarget(null)}
+          onForward={forwardMessage}
+        />
+      )}
+      {savedOpen && (
+        <SavedMessagesDialog
+          onClose={() => setSavedOpen(false)}
+          onJumpToConversation={jumpToSavedConversation}
         />
       )}
       {toast && <div className="toast-notice" role="status"><span className="toast-check">✓</span>{toast}</div>}

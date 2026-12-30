@@ -1,10 +1,11 @@
 import hashlib
+import logging
 import secrets
 from datetime import datetime, timedelta, timezone
 import bcrypt
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from jose import JWTError, jwt
+from jose import ExpiredSignatureError, JWTError, jwt
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import settings
@@ -12,6 +13,7 @@ from app.database import get_db
 from app.models import RefreshToken, User
 
 bearer = HTTPBearer()
+logger = logging.getLogger(__name__)
 
 
 def hash_password(password: str) -> str:
@@ -19,7 +21,11 @@ def hash_password(password: str) -> str:
 
 
 def verify_password(password: str, password_hash: str) -> bool:
-    return bcrypt.checkpw(password.encode("utf-8"), password_hash.encode("utf-8"))
+    try:
+        return bcrypt.checkpw(password.encode("utf-8"), password_hash.encode("utf-8"))
+    except ValueError:
+        logger.error("Malformed password hash encountered during verification")
+        return False
 
 
 def create_access_token(user_id: str) -> str:
@@ -93,6 +99,13 @@ async def get_current_user(
         if payload.get("type") != "access":
             raise JWTError()
         user_id = payload.get("sub")
+        if not user_id:
+            raise JWTError()
+    except ExpiredSignatureError:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail={"code": "TOKEN_EXPIRED", "message": "Access token has expired"},
+        )
     except JWTError:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,

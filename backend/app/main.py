@@ -1,18 +1,26 @@
 from datetime import datetime, timezone
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+import json
+import logging
+import uuid
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect, WebSocketException
 from fastapi.middleware.cors import CORSMiddleware
 from jose import JWTError, jwt
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.background_tasks import start_background_jobs, stop_background_jobs
 from app.config import settings
 from app.database import AsyncSessionLocal, close_db, connect_db
+from app.exceptions import configure_logging, register_exception_handlers, request_id_var
 from app.models import Conversation, Message, User
 from app.routers import attachments, auth, blocks, contacts, conversations, groups, health, messages, notifications, scheduled_messages, users
 from app.routers.attachments import message_attachments_router
 from app.routers.messages import create_message
 from app.utils import parse_uuid
 from app.websocket_manager import manager
+
+configure_logging()
+logger = logging.getLogger(__name__)
 
 app = FastAPI(
     title="LAN Messenger API",
@@ -38,6 +46,19 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+register_exception_handlers(app)
+
+
+@app.middleware("http")
+async def attach_request_id(request: Request, call_next):
+    req_id = request.headers.get("x-request-id") or uuid.uuid4().hex[:12]
+    token = request_id_var.set(req_id)
+    try:
+        response = await call_next(request)
+        response.headers["X-Request-ID"] = req_id
+        return response
+    finally:
+        request_id_var.reset(token)
 
 
 @app.on_event("startup")
@@ -141,7 +162,13 @@ async def chat_socket(websocket: WebSocket, conversation_id: str, token: str):
 
     try:
         while True:
-            event = await websocket.receive_json()
+            try:
+                event = await websocket.receive_json()
+            except (json.JSONDecodeError, ValueError):
+                await websocket.send_json(
+                    {"event": "error", "data": {"code": "INVALID_JSON", "message": "WebSocket payload must be valid JSON"}}
+                )
+                continue
             if not isinstance(event, dict):
                 await websocket.send_json(
                     {"event": "error", "data": {"code": "INVALID_EVENT", "message": "Event must be a JSON object"}}
@@ -243,6 +270,9 @@ async def chat_socket(websocket: WebSocket, conversation_id: str, token: str):
                             }
                         )
                         continue
+                    reader = (await db.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
+                    if reader and not getattr(reader, "read_receipts_enabled", True):
+                        continue
                     read_by = list(message.read_by or [])
                     if user_id in read_by:
                         continue
@@ -275,17 +305,22 @@ async def chat_socket(websocket: WebSocket, conversation_id: str, token: str):
                 await websocket.send_json(
                     {"event": "error", "data": {"code": "UNKNOWN_EVENT", "message": "Unsupported event"}}
                 )
-    except WebSocketDisconnect:
+    except (WebSocketDisconnect, WebSocketException):
         pass
+    except (OSError, RuntimeError) as exc:
+        logger.warning("WebSocket connection closed unexpectedly for user %s: %s", user_id, type(exc).__name__)
     finally:
         manager.disconnect(conversation_id, socket_id)
         if not manager.is_user_connected(user_id):
-            async with AsyncSessionLocal() as db:
-                u = (await db.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
-                if u:
-                    u.status = "offline"
-                    u.last_seen = datetime.now(timezone.utc)
-                    await db.commit()
+            try:
+                async with AsyncSessionLocal() as db:
+                    u = (await db.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
+                    if u:
+                        u.status = "offline"
+                        u.last_seen = datetime.now(timezone.utc)
+                        await db.commit()
+            except SQLAlchemyError:
+                logger.exception("Failed to update offline status on WebSocket disconnect for user %s", user_id)
         await manager.broadcast(
             conversation_id,
             {"event": "user.offline", "data": {"conversation_id": conversation_id, "user_id": user_id}},

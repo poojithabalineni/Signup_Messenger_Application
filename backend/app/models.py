@@ -30,6 +30,11 @@ class User(Base):
     profile_picture: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
     profile_picture_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
     profile_picture_updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    about: Mapped[Optional[str]] = mapped_column(String(300), nullable=True)
+    last_seen_visibility: Mapped[str] = mapped_column(String(20), default="everyone", nullable=False)
+    online_status_visibility: Mapped[str] = mapped_column(String(20), default="everyone", nullable=False)
+    profile_picture_visibility: Mapped[str] = mapped_column(String(20), default="everyone", nullable=False)
+    read_receipts_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     status: Mapped[str] = mapped_column(String(20), default="offline", nullable=False)
     last_seen: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), default=utc_now)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
@@ -116,6 +121,9 @@ class Message(Base):
     reactions: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list, nullable=False)
     read_timestamps: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
     delivered_timestamps: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    is_pinned: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    pinned_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    pinned_by: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
     expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), index=True, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, index=True, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
@@ -238,4 +246,29 @@ class BlockedUser(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
     blocker_id: Mapped[str] = mapped_column(String(36), ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False)
     blocked_id: Mapped[str] = mapped_column(String(36), ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+
+class ConversationPreference(Base):
+    __tablename__ = "conversation_preferences"
+    __table_args__ = (UniqueConstraint("user_id", "conversation_id", name="uq_user_conv_pref"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    user_id: Mapped[str] = mapped_column(String(36), ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False)
+    conversation_id: Mapped[str] = mapped_column(String(36), ForeignKey("conversations.id", ondelete="CASCADE"), index=True, nullable=False)
+    wallpaper: Mapped[str] = mapped_column(String(40), default="default", nullable=False)
+    background_color: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    bubble_style: Mapped[str] = mapped_column(String(30), default="rounded", nullable=False)
+    font_size: Mapped[str] = mapped_column(String(20), default="medium", nullable=False)
+    notifications_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
+
+
+class SavedMessage(Base):
+    __tablename__ = "saved_messages"
+    __table_args__ = (UniqueConstraint("user_id", "message_id", name="uq_user_saved_message"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    user_id: Mapped[str] = mapped_column(String(36), ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False)
+    message_id: Mapped[str] = mapped_column(String(36), ForeignKey("messages.id", ondelete="CASCADE"), index=True, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)

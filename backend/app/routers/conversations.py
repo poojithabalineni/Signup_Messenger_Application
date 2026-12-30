@@ -4,11 +4,11 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.database import get_db
-from app.models import Attachment, Conversation, Message, User
+from app.models import Attachment, Conversation, ConversationPreference, Message, User
 from app.routers.blocks import get_block_status
-from app.schemas import ConversationCreate, DisappearingMessagesUpdate
+from app.schemas import ConversationCreate, ConversationPreferenceUpdate, DisappearingMessagesUpdate
 from app.security import get_current_user
-from app.utils import parse_uuid, public_user
+from app.utils import parse_uuid, public_user_for_viewer
 from app.websocket_manager import manager
 
 router = APIRouter(prefix="/api/conversations", tags=["CONVERSATIONS"])
@@ -31,7 +31,7 @@ async def conversation_response(db: AsyncSession, conversation: Conversation, cu
     participants = []
     if participant_ids:
         users = (await db.execute(select(User).where(User.id.in_(participant_ids)))).scalars().all()
-        participants = [public_user(item) for item in users]
+        participants = [await public_user_for_viewer(db, item, current_user_id) for item in users]
     participants_by_id = {participant["id"]: participant for participant in participants}
     conversation_type = conversation.conversation_type or "private"
     other_participant = next(
@@ -100,6 +100,22 @@ async def conversation_response(db: AsyncSession, conversation: Conversation, cu
     if conversation_type == "private" and other_participant:
         is_blocked_by_me, has_blocked_me = await get_block_status(db, current_user_id, other_participant["id"])
 
+    pref = (
+        await db.execute(
+            select(ConversationPreference).where(
+                ConversationPreference.user_id == current_user_id,
+                ConversationPreference.conversation_id == conversation.id,
+            )
+        )
+    ).scalar_one_or_none()
+    preferences = {
+        "wallpaper": pref.wallpaper if pref else "default",
+        "background_color": pref.background_color if pref else None,
+        "bubble_style": pref.bubble_style if pref else "rounded",
+        "font_size": pref.font_size if pref else "medium",
+        "notifications_enabled": bool(pref.notifications_enabled) if pref else True,
+    }
+
     return {
         "id": conversation.id,
         "conversation_type": conversation_type,
@@ -115,9 +131,11 @@ async def conversation_response(db: AsyncSession, conversation: Conversation, cu
         "is_archived": current_user_id in [str(item) for item in (conversation.archived_by or [])],
         "is_blocked_by_me": is_blocked_by_me,
         "has_blocked_me": has_blocked_me,
+        "disappearing_messages_enabled": bool(conversation.disappearing_duration_seconds and conversation.disappearing_duration_seconds > 0),
         "disappearing_duration_seconds": conversation.disappearing_duration_seconds,
         "disappearing_updated_by": conversation.disappearing_updated_by,
         "disappearing_updated_at": conversation.disappearing_updated_at,
+        "preferences": preferences,
         "created_at": conversation.created_at,
         "updated_at": conversation.updated_at,
     }
@@ -282,6 +300,23 @@ def _format_disappearing_duration(seconds: int) -> str:
     return f"{mins} minute{'s' if mins != 1 else ''}"
 
 
+@router.get("/{conversation_id}/disappearing-messages", summary="Get disappearing messages setting for a conversation")
+async def get_disappearing_messages(
+    conversation_id: str,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    conversation = await is_member(db, conversation_id, user)
+    duration = conversation.disappearing_duration_seconds
+    return {
+        "conversation_id": conversation.id,
+        "disappearing_messages_enabled": bool(duration and duration > 0),
+        "disappearing_duration_seconds": duration,
+        "updated_by": conversation.disappearing_updated_by,
+        "updated_at": conversation.disappearing_updated_at,
+    }
+
+
 @router.put("/{conversation_id}/disappearing-messages", summary="Configure disappearing messages for a conversation")
 async def update_disappearing_messages(
     conversation_id: str,
@@ -349,8 +384,81 @@ async def update_disappearing_messages(
 
     return {
         "conversation_id": conversation.id,
+        "disappearing_messages_enabled": bool(duration and duration > 0),
         "disappearing_duration_seconds": duration,
         "updated_by": user.id,
         "updated_at": now,
         "system_message": msg_payload,
     }
+
+
+def _serialize_preferences(pref: ConversationPreference | None, conversation_id: str) -> dict:
+    return {
+        "conversation_id": conversation_id,
+        "wallpaper": pref.wallpaper if pref else "default",
+        "background_color": pref.background_color if pref else None,
+        "bubble_style": pref.bubble_style if pref else "rounded",
+        "font_size": pref.font_size if pref else "medium",
+        "notifications_enabled": bool(pref.notifications_enabled) if pref else True,
+    }
+
+
+@router.get("/{conversation_id}/preferences", summary="Get my chat customization preferences for a conversation")
+async def get_conversation_preferences(
+    conversation_id: str,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    conversation = await is_member(db, conversation_id, user)
+    pref = (
+        await db.execute(
+            select(ConversationPreference).where(
+                ConversationPreference.user_id == user.id,
+                ConversationPreference.conversation_id == conversation.id,
+            )
+        )
+    ).scalar_one_or_none()
+    return _serialize_preferences(pref, conversation.id)
+
+
+@router.put("/{conversation_id}/preferences", summary="Update my chat customization preferences for a conversation")
+async def update_conversation_preferences(
+    conversation_id: str,
+    payload: ConversationPreferenceUpdate,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    conversation = await is_member(db, conversation_id, user)
+    pref = (
+        await db.execute(
+            select(ConversationPreference).where(
+                ConversationPreference.user_id == user.id,
+                ConversationPreference.conversation_id == conversation.id,
+            )
+        )
+    ).scalar_one_or_none()
+    now = datetime.now(timezone.utc)
+    if not pref:
+        pref = ConversationPreference(
+            user_id=user.id,
+            conversation_id=conversation.id,
+            updated_at=now,
+        )
+        db.add(pref)
+
+    changes = payload.model_dump(exclude_unset=True)
+    if "wallpaper" in changes and changes["wallpaper"] is not None:
+        pref.wallpaper = changes["wallpaper"]
+    if "background_color" in changes:
+        pref.background_color = (changes["background_color"] or "").strip() or None
+    if "bubble_style" in changes and changes["bubble_style"] is not None:
+        pref.bubble_style = changes["bubble_style"]
+    if "font_size" in changes and changes["font_size"] is not None:
+        pref.font_size = changes["font_size"]
+    if "notifications_enabled" in changes and changes["notifications_enabled"] is not None:
+        pref.notifications_enabled = bool(changes["notifications_enabled"])
+    pref.updated_at = now
+
+    await db.commit()
+    await db.refresh(pref)
+    return _serialize_preferences(pref, conversation.id)

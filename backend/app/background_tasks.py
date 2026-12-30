@@ -3,7 +3,9 @@ import logging
 from datetime import datetime, timezone
 from typing import Optional
 
-from sqlalchemy import delete, select, update
+from fastapi import HTTPException
+from sqlalchemy import delete, select, text, update
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import AsyncSessionLocal
@@ -59,7 +61,7 @@ async def purge_expired_messages(db: AsyncSession) -> int:
                 path = safe_stored_path(att)
                 if path.is_file():
                     path.unlink()
-            except Exception:
+            except (OSError, HTTPException):
                 logger.warning("Could not unlink expired attachment file %s", att.id)
 
     # Refresh last_message_id for affected conversations
@@ -78,6 +80,7 @@ async def purge_expired_messages(db: AsyncSession) -> int:
             conv.last_message_at = latest.created_at if latest else None
 
     await db.commit()
+    logger.info("Purged %d expired disappearing message(s) across %d conversation(s)", len(expired_ids), len(by_conversation))
 
     for conv_id, msg_ids in by_conversation.items():
         await manager.broadcast(
@@ -105,21 +108,27 @@ async def dispatch_due_scheduled_messages(db: AsyncSession) -> int:
 
     sent_count = 0
     for item in due_rows:
+        item_id = item.id
+        conv_id = item.conversation_id
+        sender_id = item.sender_id
+        item_content = item.content
+        item_reply_to = item.reply_to
+
         claim = await db.execute(
             update(ScheduledMessage)
-            .where(ScheduledMessage.id == item.id, ScheduledMessage.status == "pending")
+            .where(ScheduledMessage.id == item_id, ScheduledMessage.status == "pending")
             .values(status="processing", updated_at=now)
         )
         await db.commit()
         if claim.rowcount != 1:
             continue
 
-        conv = (await db.execute(select(Conversation).where(Conversation.id == item.conversation_id))).scalar_one_or_none()
-        sender = (await db.execute(select(User).where(User.id == item.sender_id))).scalar_one_or_none()
+        conv = (await db.execute(select(Conversation).where(Conversation.id == conv_id))).scalar_one_or_none()
+        sender = (await db.execute(select(User).where(User.id == sender_id))).scalar_one_or_none()
         if not conv or not sender or sender.id not in {str(p) for p in (conv.participants or [])}:
             await db.execute(
                 update(ScheduledMessage)
-                .where(ScheduledMessage.id == item.id)
+                .where(ScheduledMessage.id == item_id)
                 .values(status="failed", error_message="Conversation or sender unavailable", updated_at=datetime.now(timezone.utc))
             )
             await db.commit()
@@ -131,13 +140,13 @@ async def dispatch_due_scheduled_messages(db: AsyncSession) -> int:
                 db,
                 conv,
                 sender,
-                item.content,
+                item_content,
                 message_type="text",
-                reply_to=item.reply_to,
+                reply_to=item_reply_to,
             )
             await db.execute(
                 update(ScheduledMessage)
-                .where(ScheduledMessage.id == item.id)
+                .where(ScheduledMessage.id == item_id)
                 .values(
                     status="sent",
                     sent_message_id=created["id"],
@@ -147,11 +156,12 @@ async def dispatch_due_scheduled_messages(db: AsyncSession) -> int:
             )
             await db.commit()
             sent_count += 1
-        except Exception as exc:
-            logger.exception("Failed to send scheduled message %s", item.id)
+        except (SQLAlchemyError, HTTPException, ValueError) as exc:
+            logger.exception("Failed to send scheduled message %s", item_id)
+            await db.rollback()
             await db.execute(
                 update(ScheduledMessage)
-                .where(ScheduledMessage.id == item.id)
+                .where(ScheduledMessage.id == item_id)
                 .values(status="failed", error_message=str(exc)[:280], updated_at=datetime.now(timezone.utc))
             )
             await db.commit()
@@ -159,11 +169,35 @@ async def dispatch_due_scheduled_messages(db: AsyncSession) -> int:
     return sent_count
 
 
+_DISAPPEARING_CLEANUP_LOCK_ID = 84729103
+
+
 async def _disappearing_cleanup_loop():
     while True:
         try:
             async with AsyncSessionLocal() as db:
-                await purge_expired_messages(db)
+                bind = db.get_bind()
+                is_postgres = bind is not None and bind.dialect.name == "postgresql"
+                if is_postgres:
+                    acquired = (
+                        await db.execute(text("SELECT pg_try_advisory_lock(:lock_id)"), {"lock_id": _DISAPPEARING_CLEANUP_LOCK_ID})
+                    ).scalar()
+                    if not acquired:
+                        await asyncio.sleep(10)
+                        continue
+                try:
+                    await purge_expired_messages(db)
+                except Exception:
+                    await db.rollback()
+                    raise
+                finally:
+                    if is_postgres:
+                        try:
+                            await db.execute(text("SELECT pg_advisory_unlock(:lock_id)"), {"lock_id": _DISAPPEARING_CLEANUP_LOCK_ID})
+                            await db.commit()
+                        except SQLAlchemyError:
+                            await db.rollback()
+                            logger.warning("Failed to release disappearing cleanup advisory lock")
         except asyncio.CancelledError:
             break
         except Exception:

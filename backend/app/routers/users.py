@@ -21,9 +21,9 @@ from app.routers.attachments import (
     safe_stored_path,
     validate_file_signature,
 )
-from app.schemas import ChangePasswordRequest, UpdateProfileRequest
+from app.schemas import ChangePasswordRequest, PrivacySettingsUpdate, UpdateProfileRequest
 from app.security import get_current_user, hash_password, verify_password
-from app.utils import parse_uuid, public_user
+from app.utils import can_view_field, parse_uuid, public_user, public_user_for_viewer
 from app.websocket_manager import manager
 
 router = APIRouter(prefix="/api/users", tags=["USERS"])
@@ -80,7 +80,7 @@ async def list_users(
 
     stmt = stmt.offset((page - 1) * limit).limit(limit)
     result = await db.execute(stmt)
-    items = [public_user(item) for item in result.scalars().all()]
+    items = [await public_user_for_viewer(db, item, user.id) for item in result.scalars().all()]
     total = (await db.execute(count_stmt)).scalar_one()
     return {"items": items, "total": total, "page": page, "limit": limit}
 
@@ -207,6 +207,8 @@ async def get_profile_picture(
     owner = (await db.execute(select(User).where(User.id == owner_id))).scalar_one_or_none()
     if not owner or owner.profile_picture_id != picture_uuid:
         raise HTTPException(status_code=404, detail={"code": "PROFILE_PICTURE_NOT_FOUND", "message": "Profile picture not found"})
+    if not await can_view_field(db, owner, user.id, getattr(owner, "profile_picture_visibility", "everyone")):
+        raise HTTPException(status_code=403, detail={"code": "FORBIDDEN", "message": "Profile picture is private"})
     picture = (
         await db.execute(select(ProfilePicture).where(ProfilePicture.id == picture_uuid, ProfilePicture.user_id == owner_id))
     ).scalar_one_or_none()
@@ -228,7 +230,7 @@ async def get_user(
     found = (await db.execute(select(User).where(User.id == target_id))).scalar_one_or_none()
     if not found:
         raise HTTPException(status_code=404, detail={"code": "USER_NOT_FOUND", "message": "User not found"})
-    return public_user(found)
+    return await public_user_for_viewer(db, found, user.id)
 
 
 @router.put("/me", summary="Update my profile")
@@ -248,14 +250,63 @@ async def update_profile(
         if duplicate:
             raise HTTPException(status_code=400, detail={"code": "DUPLICATE_EMAIL", "message": "Email is already in use"})
         user.email = normalized_email
+    if "username" in changes and changes["username"] is not None:
+        normalized_username = changes["username"].strip()
+        duplicate_username = (
+            await db.execute(
+                select(User).where(func.lower(User.username) == normalized_username.lower(), User.id != user.id)
+            )
+        ).scalar_one_or_none()
+        if duplicate_username:
+            raise HTTPException(status_code=400, detail={"code": "DUPLICATE_USERNAME", "message": "Username is already taken"})
+        user.username = normalized_username
     if "full_name" in changes and changes["full_name"] is not None:
         user.full_name = changes["full_name"].strip()
+    if "about" in changes:
+        user.about = (changes["about"] or "").strip() or None
     if not changes:
         return public_user(user, include_email=True)
     user.updated_at = datetime.now(timezone.utc)
     await db.commit()
     await db.refresh(user)
+    await publish_profile_update(user)
     return public_user(user, include_email=True)
+
+
+@router.get("/me/privacy", summary="Get my privacy settings")
+async def get_privacy_settings(user: User = Depends(get_current_user)):
+    return {
+        "last_seen_visibility": user.last_seen_visibility,
+        "online_status_visibility": user.online_status_visibility,
+        "profile_picture_visibility": user.profile_picture_visibility,
+        "read_receipts_enabled": bool(user.read_receipts_enabled),
+    }
+
+
+@router.put("/me/privacy", summary="Update my privacy settings")
+async def update_privacy_settings(
+    payload: PrivacySettingsUpdate,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    changes = payload.model_dump(exclude_unset=True)
+    if "last_seen_visibility" in changes and changes["last_seen_visibility"] is not None:
+        user.last_seen_visibility = changes["last_seen_visibility"]
+    if "online_status_visibility" in changes and changes["online_status_visibility"] is not None:
+        user.online_status_visibility = changes["online_status_visibility"]
+    if "profile_picture_visibility" in changes and changes["profile_picture_visibility"] is not None:
+        user.profile_picture_visibility = changes["profile_picture_visibility"]
+    if "read_receipts_enabled" in changes and changes["read_receipts_enabled"] is not None:
+        user.read_receipts_enabled = bool(changes["read_receipts_enabled"])
+    user.updated_at = datetime.now(timezone.utc)
+    await db.commit()
+    await db.refresh(user)
+    return {
+        "last_seen_visibility": user.last_seen_visibility,
+        "online_status_visibility": user.online_status_visibility,
+        "profile_picture_visibility": user.profile_picture_visibility,
+        "read_receipts_enabled": bool(user.read_receipts_enabled),
+    }
 
 
 @router.put("/me/password", summary="Change password")

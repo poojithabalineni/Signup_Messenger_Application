@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState } from "react";
-import { MessageCircle, Plus, Search, Settings, Users } from "lucide-react";
+import { Bookmark, MessageCircle, Plus, Search, Settings, Users } from "lucide-react";
 import Avatar from "./Avatar";
 import LiveClock from "./LiveClock";
 import ThemeToggle from "./ThemeToggle";
@@ -68,6 +68,7 @@ export default function ConversationSidebar({
   onNewChat,
   onNewGroup,
   onOpenProfileSettings,
+  onOpenSavedMessages,
   mobileOpen,
   loading,
 }) {
@@ -96,8 +97,19 @@ export default function ConversationSidebar({
         <ThemeToggle dark={dark} onToggle={onThemeToggle} />
       </header>
       <section className="profile-strip">
-        <Avatar person={user} />
-        <div className="profile-copy"><strong>{user.full_name}</strong><span><i className="presence-dot online" />{user.status || "Available"}</span></div>
+        <button
+          type="button"
+          className="profile-strip-trigger"
+          onClick={onOpenProfileSettings}
+          title="Open My Profile"
+          aria-label="Open My Profile"
+        >
+          <Avatar person={user} />
+          <div className="profile-copy">
+            <strong>{user.full_name}</strong>
+            <span><i className="presence-dot online" />{user.status || "Available"}</span>
+          </div>
+        </button>
         <button className="logout-button" type="button" onClick={onLogout} aria-label="Sign out" title="Sign out">↗</button>
       </section>
       <LiveClock />
@@ -159,9 +171,9 @@ export default function ConversationSidebar({
         )}
       </div>
       <footer className="sidebar-footer">
-        <button type="button" onClick={onOpenProfileSettings}><Settings size={16} /> Settings</button>
-        <button type="button" onClick={onNewGroup}><Users size={16} /> New group</button>
-        <span>LAN · Private network</span>
+        <button type="button" onClick={onOpenProfileSettings}><Settings size={16} /> My Profile</button>
+        <button type="button" onClick={onOpenSavedMessages}><Bookmark size={16} /> Saved</button>
+        <button type="button" onClick={onNewGroup}><Users size={16} /> Group</button>
       </footer>
     </aside>
   );

@@ -1,21 +1,59 @@
-import { useEffect, useState } from "react";
-import { Ban, ImagePlus, KeyRound, ShieldAlert, Trash2, Upload, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Ban, Check, ImagePlus, KeyRound, Lock, Save, ShieldAlert, Trash2, Upload, User, X } from "lucide-react";
 import api from "../api";
 import Avatar from "./Avatar";
 
+function formatMemberSince(value) {
+  if (!value) return "Recently joined";
+  return new Intl.DateTimeFormat("en-IN", {
+    timeZone: "Asia/Kolkata",
+    dateStyle: "medium",
+  }).format(new Date(value));
+}
+
 export default function ProfileSettingsDialog({ user, onClose, onUpdated }) {
+  const [tab, setTab] = useState("profile");
+  const [profile, setProfile] = useState(user);
+  const [fullName, setFullName] = useState(user?.full_name || "");
+  const [username, setUsername] = useState(user?.username || "");
+  const [about, setAbout] = useState(user?.about || "");
+  const [profileBusy, setProfileBusy] = useState(false);
+
   const [file, setFile] = useState(null);
   const [previewUrl, setPreviewUrl] = useState("");
+  const [photoProgress, setPhotoProgress] = useState(0);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const fileInputRef = useRef(null);
+
+  const [privacy, setPrivacy] = useState({
+    last_seen_visibility: "everyone",
+    online_status_visibility: "everyone",
+    profile_picture_visibility: "everyone",
+    read_receipts_enabled: true,
+  });
+  const [privacyBusy, setPrivacyBusy] = useState(false);
+
   const [recoveryCount, setRecoveryCount] = useState(null);
   const [recoveryCodes, setRecoveryCodes] = useState([]);
   const [recoveryBusy, setRecoveryBusy] = useState(false);
   const [blockedUsers, setBlockedUsers] = useState([]);
   const [unblockBusyId, setUnblockBusyId] = useState("");
+
+  const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
   useEffect(() => {
+    api.get("/users/me")
+      .then(({ data }) => {
+        setProfile(data);
+        setFullName(data.full_name || "");
+        setUsername(data.username || "");
+        setAbout(data.about || "");
+      })
+      .catch(() => {});
+    api.get("/users/me/privacy")
+      .then(({ data }) => setPrivacy(data))
+      .catch(() => {});
     api.get("/users/me/recovery-codes/status")
       .then(({ data }) => setRecoveryCount(data.remaining_count))
       .catch(() => {});
@@ -23,6 +61,100 @@ export default function ProfileSettingsDialog({ user, onClose, onUpdated }) {
       .then(({ data }) => setBlockedUsers(data.items || []))
       .catch(() => {});
   }, []);
+
+  useEffect(() => {
+    if (!file) {
+      setPreviewUrl("");
+      return undefined;
+    }
+    const url = URL.createObjectURL(file);
+    setPreviewUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [file]);
+
+  const cancelPhotoSelection = () => {
+    setFile(null);
+    setPhotoProgress(0);
+    if (fileInputRef.current) fileInputRef.current.value = "";
+  };
+
+  const savePhoto = async () => {
+    if (!file) return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    setPhotoProgress(0);
+    const form = new FormData();
+    form.append("file", file);
+    try {
+      const { data } = await api.post("/users/me/profile-picture", form, {
+        onUploadProgress: (progress) => {
+          if (progress.total) setPhotoProgress(Math.round((progress.loaded * 100) / progress.total));
+        },
+      });
+      setProfile(data);
+      onUpdated(data);
+      cancelPhotoSelection();
+      setNotice("Profile picture updated.");
+    } catch (requestError) {
+      setError(requestError.response?.data?.detail?.message || "The profile picture could not be saved.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const removePhoto = async () => {
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const { data } = await api.delete("/users/me/profile-picture");
+      setProfile(data);
+      onUpdated(data);
+      cancelPhotoSelection();
+      setNotice("Profile picture removed.");
+    } catch (requestError) {
+      setError(requestError.response?.data?.detail?.message || "The profile picture could not be removed.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const saveProfileInfo = async (event) => {
+    event.preventDefault();
+    setProfileBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const { data } = await api.put("/users/me", {
+        full_name: fullName.trim(),
+        username: username.trim(),
+        about: about.trim(),
+      });
+      setProfile(data);
+      onUpdated(data);
+      setNotice("Profile details saved.");
+    } catch (requestError) {
+      setError(requestError.response?.data?.detail?.message || "Could not update profile details.");
+    } finally {
+      setProfileBusy(false);
+    }
+  };
+
+  const savePrivacy = async (nextPrivacy) => {
+    setPrivacyBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const { data } = await api.put("/users/me/privacy", nextPrivacy);
+      setPrivacy(data);
+      setNotice("Privacy settings updated.");
+    } catch (requestError) {
+      setError(requestError.response?.data?.detail?.message || "Could not update privacy settings.");
+    } finally {
+      setPrivacyBusy(false);
+    }
+  };
 
   const unblock = async (blockedId) => {
     setUnblockBusyId(blockedId);
@@ -53,129 +185,229 @@ export default function ProfileSettingsDialog({ user, onClose, onUpdated }) {
     }
   };
 
-  useEffect(() => {
-    if (!file) {
-      setPreviewUrl("");
-      return undefined;
-    }
-    const url = URL.createObjectURL(file);
-    setPreviewUrl(url);
-    return () => URL.revokeObjectURL(url);
-  }, [file]);
-
-  const save = async () => {
-    if (!file) return;
-    setBusy(true);
-    setError("");
-    const form = new FormData();
-    form.append("file", file);
-    try {
-      const { data } = await api.post("/users/me/profile-picture", form);
-      onUpdated(data);
-      onClose();
-    } catch (requestError) {
-      setError(requestError.response?.data?.detail?.message || "The profile picture could not be saved.");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const remove = async () => {
-    setBusy(true);
-    setError("");
-    try {
-      const { data } = await api.delete("/users/me/profile-picture");
-      onUpdated(data);
-      onClose();
-    } catch (requestError) {
-      setError(requestError.response?.data?.detail?.message || "The profile picture could not be removed.");
-    } finally {
-      setBusy(false);
-    }
-  };
-
   return (
-    <div className="modal-backdrop" role="presentation" onClick={busy ? undefined : onClose}>
+    <div className="modal-backdrop" role="presentation" onClick={busy || profileBusy ? undefined : onClose}>
       <section
-        className="profile-settings-dialog"
+        className="profile-settings-dialog my-profile-dialog"
         role="dialog"
         aria-modal="true"
         aria-labelledby="profile-settings-title"
         onClick={(event) => event.stopPropagation()}
       >
         <header>
-          <div><span className="eyebrow">YOUR ACCOUNT</span><h2 id="profile-settings-title">Profile photo</h2></div>
-          <button type="button" className="icon-button" disabled={busy} onClick={onClose} aria-label="Close profile settings"><X size={18} /></button>
-        </header>
-        <div className="profile-photo-editor">
-          {previewUrl
-            ? <div className="avatar profile-settings-avatar"><img src={previewUrl} alt="Selected profile picture preview" /></div>
-            : <Avatar person={user} className="profile-settings-avatar" />}
-          <strong>{user.full_name}</strong>
-          <span>@{user.username}</span>
-          <label className="secondary-button photo-select">
-            <ImagePlus size={16} /> Choose image
-            <input
-              type="file"
-              accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
-              disabled={busy}
-              onChange={(event) => { setFile(event.target.files?.[0] || null); setError(""); }}
-            />
-          </label>
-          <small>JPG, PNG, or WEBP · max 5 MB</small>
-        </div>
-        {error && <p className="form-error" role="alert">{error}</p>}
-        {notice && <p className="form-success" role="status">{notice}</p>}
-        <div className="account-extra-section">
-          <div className="account-extra-header">
-            <span><Ban size={15} /> Blocked users</span>
-            <small>{blockedUsers.length} blocked</small>
+          <div>
+            <span className="eyebrow">MY PROFILE</span>
+            <h2 id="profile-settings-title">{profile.full_name || "Account"}</h2>
           </div>
-          {blockedUsers.length === 0 ? (
-            <p className="account-extra-hint">You haven&apos;t blocked any users.</p>
-          ) : (
-            <div className="blocked-users-list">
-              {blockedUsers.map((item) => (
-                <div key={item.id} className="blocked-user-row">
-                  <span>
-                    <strong>{item.blocked_user?.full_name || "User"}</strong>
-                    <small>@{item.blocked_user?.username || "unknown"}</small>
-                  </span>
-                  <button
-                    type="button"
-                    className="secondary-button"
-                    disabled={unblockBusyId === item.blocked_id}
-                    onClick={() => unblock(item.blocked_id)}
-                  >
-                    {unblockBusyId === item.blocked_id ? "Unblocking…" : "Unblock"}
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-        <div className="account-extra-section">
-          <div className="account-extra-header">
-            <span><KeyRound size={15} /> Backup recovery codes</span>
-            <small>{recoveryCount === null ? "" : `${recoveryCount} unused`}</small>
-          </div>
-          <p className="account-extra-hint">Use one-time backup codes in Account Recovery if you ever lose access.</p>
-          <button type="button" className="secondary-button" disabled={recoveryBusy} onClick={generateRecoveryCodes}>
-            <ShieldAlert size={14} /> {recoveryBusy ? "Generating…" : "Generate new recovery codes"}
+          <button type="button" className="icon-button" disabled={busy || profileBusy} onClick={onClose} aria-label="Close My Profile">
+            <X size={18} />
           </button>
-          {recoveryCodes.length > 0 && (
-            <div className="recovery-codes-grid" role="region" aria-label="Generated backup recovery codes">
-              {recoveryCodes.map((code) => <code key={code}>{code}</code>)}
+        </header>
+
+        <nav className="profile-tabs" role="tablist" aria-label="Profile sections">
+          <button type="button" role="tab" aria-selected={tab === "profile"} className={tab === "profile" ? "active" : ""} onClick={() => { setTab("profile"); setError(""); setNotice(""); }}>
+            <User size={14} /> Profile
+          </button>
+          <button type="button" role="tab" aria-selected={tab === "privacy"} className={tab === "privacy" ? "active" : ""} onClick={() => { setTab("privacy"); setError(""); setNotice(""); }}>
+            <Lock size={14} /> Privacy
+          </button>
+          <button type="button" role="tab" aria-selected={tab === "security"} className={tab === "security" ? "active" : ""} onClick={() => { setTab("security"); setError(""); setNotice(""); }}>
+            <KeyRound size={14} /> Security
+          </button>
+        </nav>
+
+        {error && <p className="form-error" role="alert">{error}</p>}
+        {notice && <p className="form-success" role="status"><Check size={14} /> {notice}</p>}
+
+        {tab === "profile" && (
+          <div className="my-profile-body">
+            <div className="profile-photo-editor">
+              {previewUrl
+                ? <div className="avatar profile-settings-avatar"><img src={previewUrl} alt="Selected profile picture preview" /></div>
+                : <Avatar person={profile} className="profile-settings-avatar" />}
+              <strong>{profile.full_name}</strong>
+              <span>@{profile.username} · {profile.status === "online" ? "Online" : "Available"}</span>
+              {profile.email && <small className="profile-meta-line">{profile.email}</small>}
+              <small className="profile-meta-line">Member since {formatMemberSince(profile.created_at)}</small>
+              <div className="photo-actions-row">
+                <label className="secondary-button photo-select">
+                  <ImagePlus size={15} /> {profile.profile_picture ? "Change photo" : "Upload photo"}
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
+                    disabled={busy}
+                    onChange={(event) => { setFile(event.target.files?.[0] || null); setError(""); setNotice(""); }}
+                  />
+                </label>
+                {file && (
+                  <>
+                    <button type="button" className="primary-button" disabled={busy} onClick={savePhoto}>
+                      <Upload size={14} /> {busy ? `${photoProgress}%` : "Save photo"}
+                    </button>
+                    <button type="button" className="secondary-button" disabled={busy} onClick={cancelPhotoSelection}>
+                      Cancel
+                    </button>
+                  </>
+                )}
+                {profile.profile_picture && !file && (
+                  <button type="button" className="remove-photo" disabled={busy} onClick={removePhoto}>
+                    <Trash2 size={14} /> Remove
+                  </button>
+                )}
+              </div>
+              {busy && photoProgress > 0 && (
+                <div className="upload-progress"><span>Uploading photo</span><progress max="100" value={photoProgress} /><b>{photoProgress}%</b></div>
+              )}
+              <small>JPG, JPEG, PNG, or WEBP · max 5 MB</small>
             </div>
-          )}
-        </div>
-        <footer>
-          {user.profile_picture && <button type="button" className="remove-photo" disabled={busy} onClick={remove}><Trash2 size={15} /> Remove photo</button>}
-          <div className="dialog-actions">
-            <button type="button" className="secondary-button" disabled={busy} onClick={onClose}>Cancel</button>
-            <button type="button" className="primary-button" disabled={busy || !file} onClick={save}><Upload size={15} /> {busy ? "Saving…" : "Save photo"}</button>
+
+            <form className="edit-profile-form" onSubmit={saveProfileInfo}>
+              <label>
+                <span>Full name</span>
+                <input
+                  type="text"
+                  minLength={2}
+                  maxLength={100}
+                  required
+                  value={fullName}
+                  onChange={(e) => setFullName(e.target.value)}
+                />
+              </label>
+              <label>
+                <span>Username</span>
+                <input
+                  type="text"
+                  minLength={3}
+                  maxLength={30}
+                  pattern="^[A-Za-z0-9_.-]+$"
+                  required
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
+                />
+              </label>
+              <label>
+                <span>About / Bio</span>
+                <textarea
+                  rows={2}
+                  maxLength={300}
+                  placeholder="Add a short bio or status message"
+                  value={about}
+                  onChange={(e) => setAbout(e.target.value)}
+                />
+              </label>
+              <div className="dialog-actions">
+                <button type="submit" className="primary-button" disabled={profileBusy}>
+                  <Save size={14} /> {profileBusy ? "Saving…" : "Save profile"}
+                </button>
+              </div>
+            </form>
           </div>
-        </footer>
+        )}
+
+        {tab === "privacy" && (
+          <div className="my-profile-body">
+            <div className="privacy-grid">
+              <label className="privacy-row">
+                <span>Last seen visibility</span>
+                <select
+                  value={privacy.last_seen_visibility}
+                  disabled={privacyBusy}
+                  onChange={(e) => savePrivacy({ ...privacy, last_seen_visibility: e.target.value })}
+                >
+                  <option value="everyone">Everyone</option>
+                  <option value="contacts">Contacts</option>
+                  <option value="nobody">Nobody</option>
+                </select>
+              </label>
+              <label className="privacy-row">
+                <span>Online status visibility</span>
+                <select
+                  value={privacy.online_status_visibility}
+                  disabled={privacyBusy}
+                  onChange={(e) => savePrivacy({ ...privacy, online_status_visibility: e.target.value })}
+                >
+                  <option value="everyone">Everyone</option>
+                  <option value="contacts">Contacts</option>
+                  <option value="nobody">Nobody</option>
+                </select>
+              </label>
+              <label className="privacy-row">
+                <span>Profile picture visibility</span>
+                <select
+                  value={privacy.profile_picture_visibility}
+                  disabled={privacyBusy}
+                  onChange={(e) => savePrivacy({ ...privacy, profile_picture_visibility: e.target.value })}
+                >
+                  <option value="everyone">Everyone</option>
+                  <option value="contacts">Contacts</option>
+                  <option value="nobody">Nobody</option>
+                </select>
+              </label>
+              <label className="privacy-row toggle-row">
+                <span>
+                  <b>Read receipts</b>
+                  <small>If turned off, others won&apos;t see when you read their messages.</small>
+                </span>
+                <input
+                  type="checkbox"
+                  checked={Boolean(privacy.read_receipts_enabled)}
+                  disabled={privacyBusy}
+                  onChange={(e) => savePrivacy({ ...privacy, read_receipts_enabled: e.target.checked })}
+                />
+              </label>
+            </div>
+
+            <div className="account-extra-section">
+              <div className="account-extra-header">
+                <span><Ban size={15} /> Blocked users</span>
+                <small>{blockedUsers.length} blocked</small>
+              </div>
+              {blockedUsers.length === 0 ? (
+                <p className="account-extra-hint">You haven&apos;t blocked any users.</p>
+              ) : (
+                <div className="blocked-users-list">
+                  {blockedUsers.map((item) => (
+                    <div key={item.id} className="blocked-user-row">
+                      <span>
+                        <strong>{item.blocked_user?.full_name || "User"}</strong>
+                        <small>@{item.blocked_user?.username || "unknown"}</small>
+                      </span>
+                      <button
+                        type="button"
+                        className="secondary-button"
+                        disabled={unblockBusyId === item.blocked_id}
+                        onClick={() => unblock(item.blocked_id)}
+                      >
+                        {unblockBusyId === item.blocked_id ? "Unblocking…" : "Unblock"}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {tab === "security" && (
+          <div className="my-profile-body">
+            <div className="account-extra-section" style={{ borderTop: "none", marginTop: 0, paddingTop: 0 }}>
+              <div className="account-extra-header">
+                <span><KeyRound size={15} /> Backup recovery codes</span>
+                <small>{recoveryCount === null ? "" : `${recoveryCount} unused`}</small>
+              </div>
+              <p className="account-extra-hint">Use one-time backup codes in Account Recovery if you ever lose access.</p>
+              <button type="button" className="secondary-button" disabled={recoveryBusy} onClick={generateRecoveryCodes}>
+                <ShieldAlert size={14} /> {recoveryBusy ? "Generating…" : "Generate new recovery codes"}
+              </button>
+              {recoveryCodes.length > 0 && (
+                <div className="recovery-codes-grid" role="region" aria-label="Generated backup recovery codes">
+                  {recoveryCodes.map((code) => <code key={code}>{code}</code>)}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
       </section>
     </div>
   );
