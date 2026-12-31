@@ -485,7 +485,6 @@ button, a, input, textarea, .messenger, .sidebar, .chat-panel, .profile-panel { 
   .auth-heading h2 { font-size: 25px; }
   .auth-secure-note { margin-top: 26px; }
   .sidebar { width: 88vw; }
-  .chat-header-actions .icon-button:nth-child(2) { display: none; }
   .chat-contact strong { font-size: 11px; }
   .chat-contact { min-width: 60px; }
   .message-row { max-width: 93%; }

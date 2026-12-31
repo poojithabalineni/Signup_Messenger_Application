@@ -1,18 +1,31 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Archive, ArchiveRestore, ArrowLeft, CalendarClock, Info, Pin, Search, Timer, Users, X } from "lucide-react";
+import { Archive, ArchiveRestore, ArrowLeft, CalendarClock, CalendarDays, Inbox, Info, Lock, MessageCircle, MoreVertical, Phone, Pin, Search, Timer, Users, Video, Vote, X } from "lucide-react";
 import api from "../api";
+import { enqueueOfflineMessage, listOfflineMessages, removeOfflineMessage } from "../services/offlineQueue";
 import Avatar from "../components/Avatar";
 import ConversationSidebar from "../components/ConversationSidebar";
+import NavRail from "../components/NavRail";
 import CreateGroupDialog from "../components/CreateGroupDialog";
+import DecisionsDialog from "../components/DecisionsDialog";
 import DeleteMessageDialog from "../components/DeleteMessageDialog";
 import ForwardMessageDialog from "../components/ForwardMessageDialog";
 import MessageComposer from "../components/MessageComposer";
 import MessageList from "../components/MessageList";
 import PinnedMessagesDialog from "../components/PinnedMessagesDialog";
+import PriorityInboxDialog from "../components/PriorityInboxDialog";
 import ProfilePanel from "../components/ProfilePanel";
 import { formatDisappearingLabel } from "../components/DisappearingMessagesDialog";
 import ProfileSettingsDialog from "../components/ProfileSettingsDialog";
 import SavedMessagesDialog from "../components/SavedMessagesDialog";
+import TimelineDialog from "../components/TimelineDialog";
+import GlobalSearchDialog from "../components/GlobalSearchDialog";
+import UpdatesDialog from "../components/UpdatesDialog";
+import StorageManagerDialog from "../components/StorageManagerDialog";
+import LocationPickerDialog from "../components/LocationPickerDialog";
+import CallsPage from "../components/CallsPage";
+import InviteDialog from "../components/InviteDialog";
+import { useCall } from "../context/CallContext";
+import { useTheme } from "../context/ThemeContext";
 import ScheduleMessageDialog from "../components/ScheduleMessageDialog";
 import ScheduledMessagesDialog from "../components/ScheduledMessagesDialog";
 
@@ -70,7 +83,28 @@ export default function Messenger({ user, onLogout, onUserUpdate }) {
   const [pinnedOpen, setPinnedOpen] = useState(false);
   const [forwardTarget, setForwardTarget] = useState(null);
   const [savedOpen, setSavedOpen] = useState(false);
-  const [dark, setDark] = useState(() => localStorage.getItem("lan_theme") === "dark");
+  const [sleepMode, setSleepMode] = useState(() => localStorage.getItem("lan_sleep_mode") === "1");
+  const [workspaceOpen, setWorkspaceOpen] = useState(false);
+  const [decisionsOpen, setDecisionsOpen] = useState(false);
+  const [timelineOpen, setTimelineOpen] = useState(false);
+  const [unlockedChatIds, setUnlockedChatIds] = useState(() => new Set());
+  const [unlockPin, setUnlockPin] = useState("");
+  const [unlockError, setUnlockError] = useState("");
+  const [unlockBusy, setUnlockBusy] = useState(false);
+  const [locationOpen, setLocationOpen] = useState(false);
+  const [callHistoryOpen, setCallHistoryOpen] = useState(false);
+  const { startCall: startGlobalCall } = useCall() || {};
+  const liveWatchRef = useRef(null);
+  const [priorityInboxOpen, setPriorityInboxOpen] = useState(false);
+  const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
+  const [updatesOpen, setUpdatesOpen] = useState(false);
+  const [storageOpen, setStorageOpen] = useState(false);
+  const [inviteOpen, setInviteOpen] = useState(false);
+  const [callsPageOpen, setCallsPageOpen] = useState(false);
+  const [headerMenuOpen, setHeaderMenuOpen] = useState(false);
+  const [sidebarFilter, setSidebarFilter] = useState("All");
+  const [messagePermissions, setMessagePermissions] = useState({ allow_forward: true, allow_download: true, allow_save: true });
+  const { dark, toggleTheme } = useTheme();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -89,6 +123,7 @@ export default function Messenger({ user, onLogout, onUserUpdate }) {
   const [scheduledListOpen, setScheduledListOpen] = useState(false);
   const [scheduledItems, setScheduledItems] = useState([]);
   const socketRef = useRef(null);
+  const uploadAbortRef = useRef(null);
   const pendingMessageTimers = useRef(new Map());
   const appliedReadEvents = useRef(new Set());
   const typingTimer = useRef(null);
@@ -178,6 +213,34 @@ export default function Messenger({ user, onLogout, onUserUpdate }) {
   }, [search, groupOpen, groupSearch]);
 
   useEffect(() => {
+    const savedPerms = selected?.preferences?.default_message_permissions;
+    if (savedPerms) {
+      setMessagePermissions({
+        allow_forward: savedPerms.allow_forward !== false,
+        allow_save: savedPerms.allow_save !== false,
+        allow_download: savedPerms.allow_download !== false,
+      });
+    } else {
+      setMessagePermissions({ allow_forward: true, allow_save: true, allow_download: true });
+    }
+  }, [selected?.id]);
+
+  const updateMessagePermissions = async (nextPerms) => {
+    setMessagePermissions(nextPerms);
+    if (!selected?.id) return;
+    try {
+      const { data } = await api.put(`/conversations/${selected.id}/preferences`, {
+        default_message_permissions: nextPerms,
+      });
+      setSelected((curr) => curr && curr.id === selected.id ? { ...curr, preferences: data } : curr);
+      setConversations((curr) => curr.map((item) => item.id === selected.id ? { ...item, preferences: data } : item));
+    } catch {
+      // Keep local selection and surface error
+      setError("Could not save message permission defaults.");
+    }
+  };
+
+  useEffect(() => {
     if (!selected) {
       setMessages([]);
       setConnection("disconnected");
@@ -214,6 +277,17 @@ export default function Messenger({ user, onLogout, onUserUpdate }) {
       }
       if (!active) return;
 
+      if (document.visibilityState === "visible") {
+        api.post(`/messages/${selected.id}/read-all`)
+          .then(({ data: readRes }) => {
+            if (!active) return;
+            if (readRes?.marked_count >= 0) {
+              setConversations((current) => current.map((item) => item.id === selected.id ? { ...item, unread_count: 0 } : item));
+            }
+          })
+          .catch(() => {});
+      }
+
       let wsUrl;
       try {
         const { data: ticketRes } = await api.post(`/auth/ws-ticket?conversation_id=${encodeURIComponent(selected.id)}`);
@@ -238,6 +312,28 @@ export default function Messenger({ user, onLogout, onUserUpdate }) {
       socket.onopen = () => {
         retryDelay = 900;
         if (active) setConnection("connected");
+        // Sync any offline-queued messages for this conversation idempotently
+        listOfflineMessages(selected.id).then(async (queued) => {
+          if (!queued.length) return;
+          try {
+            const { data: syncRes } = await api.post("/messages/sync", {
+              messages: queued.map((q) => ({
+                client_message_id: q.client_message_id,
+                conversation_id: q.conversation_id,
+                content: q.content,
+                reply_to: q.reply_to || null,
+              })),
+            });
+            for (const item of syncRes.items || []) {
+              if (item.status === "synced" && item.message) {
+                await removeOfflineMessage(item.client_message_id);
+                setMessages((current) => uniqueMessage(current, item.message));
+              }
+            }
+          } catch {
+            // Keep queued messages for the next reconnection
+          }
+        });
         clearInterval(heartbeatTimer);
         heartbeatTimer = setInterval(() => {
           if (socket.readyState === WebSocket.OPEN) {
@@ -277,9 +373,12 @@ export default function Messenger({ user, onLogout, onUserUpdate }) {
               last_message_at: data.created_at,
               unread_count: data.sender_id !== user.id && document.visibilityState !== "visible"
                 ? (item.unread_count || 0) + 1
-                : item.unread_count,
+                : 0,
             }
             : item));
+          if (data.sender_id !== user.id && document.visibilityState === "visible") {
+            api.post(`/messages/${data.id}/read`).catch(() => {});
+          }
         } else if (payload.event === "message.edited") {
           setMessages((current) => current.map((message) => message.id === data.id ? data : message));
         } else if (payload.event === "message.deleted") {
@@ -320,6 +419,29 @@ export default function Messenger({ user, onLogout, onUserUpdate }) {
         } else if (payload.event === "message.pinned" || payload.event === "message.unpinned") {
           setMessages((current) => current.map((message) => message.id === data.id
             ? { ...message, is_pinned: data.is_pinned, pinned_at: data.pinned_at, pinned_by: data.pinned_by }
+            : message));
+        } else if (payload.event === "message.permissions_updated") {
+          setMessages((current) => current.map((message) => message.id === data.id
+            ? { ...message, permissions: data.permissions, expires_at: data.expires_at }
+            : message));
+        } else if (payload.event === "attachment.revoked") {
+          setMessages((current) => current.map((message) => message.attachment?.id === data.attachment_id
+            ? { ...message, attachment: { ...message.attachment, is_revoked: true, download_url: null } }
+            : message));
+        } else if (payload.event === "proposal.updated" && data.id) {
+          setMessages((current) => current.map((message) => message.poll_id === data.id
+            ? { ...message, poll: data }
+            : message));
+        } else if (payload.event === "conversation.theme_updated") {
+          setConversations((current) => current.map((item) => item.id === data.conversation_id
+            ? { ...item, shared_theme: data.shared_theme }
+            : item));
+          setSelected((current) => current && current.id === data.conversation_id
+            ? { ...current, shared_theme: data.shared_theme }
+            : current);
+        } else if (payload.event === "location.updated" || payload.event === "location.stopped") {
+          setMessages((current) => current.map((message) => message.location?.id === data.id
+            ? { ...message, location: data }
             : message));
         } else if (payload.event === "conversation.disappearing_updated") {
           setConversations((current) => current.map((item) => item.id === data.conversation_id
@@ -410,8 +532,21 @@ export default function Messenger({ user, onLogout, onUserUpdate }) {
     };
 
     connect();
+    const reconnectNow = () => {
+      if (!active) return;
+      if (document.visibilityState === "hidden") return;
+      if (!socketRef.current || socketRef.current.readyState === WebSocket.CLOSED || socketRef.current.readyState === WebSocket.CLOSING) {
+        clearTimeout(retryTimer);
+        retryDelay = 900;
+        connect();
+      }
+    };
+    window.addEventListener("online", reconnectNow);
+    document.addEventListener("visibilitychange", reconnectNow);
     return () => {
       active = false;
+      window.removeEventListener("online", reconnectNow);
+      document.removeEventListener("visibilitychange", reconnectNow);
       clearTimeout(retryTimer);
       clearInterval(heartbeatTimer);
       clearTimeout(typingTimer.current);
@@ -469,6 +604,48 @@ export default function Messenger({ user, onLogout, onUserUpdate }) {
     }
   };
 
+  const sendStickerMessage = async (stickerToken) => {
+    if (!selected?.id || !stickerToken) return;
+    const socket = socketRef.current;
+    const clientMessageId = `${user.id}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const optimisticMessage = {
+      id: clientMessageId,
+      client_message_id: clientMessageId,
+      conversation_id: selected.id,
+      sender_id: user.id,
+      sender: user,
+      message_type: "text",
+      content: stickerToken,
+      read_by: [],
+      delivered_to: [user.id],
+      reactions: [],
+      created_at: new Date().toISOString(),
+      delivery_status: "sending",
+    };
+    setMessages((current) => [...current, optimisticMessage]);
+    if (socket && socket.readyState === WebSocket.OPEN) {
+      socket.send(JSON.stringify({
+        action: "send_message",
+        conversation_id: selected.id,
+        content: stickerToken,
+        client_message_id: clientMessageId,
+        permissions: messagePermissions,
+      }));
+      return;
+    }
+    try {
+      const { data } = await api.post(`/messages/${selected.id}`, {
+        content: stickerToken,
+        message_type: "text",
+        client_message_id: clientMessageId,
+        permissions: messagePermissions,
+      });
+      setMessages((current) => uniqueMessage(current, data));
+    } catch (requestError) {
+      setError(parseError(requestError, "Could not send sticker."));
+    }
+  };
+
   const sendMessage = async (event) => {
     event.preventDefault();
     const content = draft.trim();
@@ -485,11 +662,26 @@ export default function Messenger({ user, onLogout, onUserUpdate }) {
       }
       return;
     }
-    const socket = socketRef.current;
-    if (!socket || socket.readyState !== WebSocket.OPEN) {
-      setError("You are reconnecting. The message has not been sent.");
+    const hasRestrictedPerms = !messagePermissions.allow_forward || !messagePermissions.allow_download || !messagePermissions.allow_save;
+    if (hasRestrictedPerms) {
+      try {
+        const { data } = await api.post("/messages/", {
+          conversation_id: selected.id,
+          message_type: "text",
+          content,
+          reply_to: replyTo?.id || null,
+          permissions: messagePermissions,
+        });
+        setMessages((current) => uniqueMessage(current, data));
+        setDraft("");
+        setReplyTo(null);
+        setError("");
+      } catch (requestError) {
+        setError(parseError(requestError, "The message could not be sent."));
+      }
       return;
     }
+    const socket = socketRef.current;
     const clientMessageId = `${user.id}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     const optimisticMessage = {
       id: clientMessageId,
@@ -508,9 +700,21 @@ export default function Messenger({ user, onLogout, onUserUpdate }) {
       delivered_to: [user.id],
       reactions: [],
       created_at: new Date().toISOString(),
-      delivery_status: "sending",
+      delivery_status: (!socket || socket.readyState !== WebSocket.OPEN) ? "queued" : "sending",
     };
     setMessages((current) => [...current, optimisticMessage]);
+    if (!socket || socket.readyState !== WebSocket.OPEN) {
+      await enqueueOfflineMessage({
+        client_message_id: clientMessageId,
+        conversation_id: selected.id,
+        content,
+        reply_to: replyTo?.id || null,
+      });
+      setDraft("");
+      setReplyTo(null);
+      notify("Offline — message queued for sync");
+      return;
+    }
     try {
       socket.send(JSON.stringify({
         event: "message.send",
@@ -541,11 +745,17 @@ export default function Messenger({ user, onLogout, onUserUpdate }) {
     const form = new FormData();
     form.append("conversation_id", selected.id);
     form.append("duration_seconds", String(Math.round(durationSeconds * 100) / 100));
+    form.append("allow_forward", String(messagePermissions.allow_forward));
+    form.append("allow_save", String(messagePermissions.allow_save));
+    form.append("allow_download", String(messagePermissions.allow_download));
     form.append("file", blob, filename || "voice-message.webm");
+    const controller = new AbortController();
+    uploadAbortRef.current = controller;
     setUpload({ name: "Voice message", progress: 0 });
     setError("");
     try {
       const { data } = await api.post("/attachments/voice", form, {
+        signal: controller.signal,
         onUploadProgress: (progress) => setUpload((current) => current && ({
           ...current,
           progress: progress.total ? Math.round((progress.loaded * 100) / progress.total) : 0,
@@ -557,9 +767,14 @@ export default function Messenger({ user, onLogout, onUserUpdate }) {
       notify("Voice message sent");
       loadConversations().catch(() => {});
     } catch (requestError) {
-      setError(parseError(requestError, "Voice message upload failed."));
+      if (requestError?.name === "CanceledError") {
+        notify("Upload cancelled");
+      } else {
+        setError(parseError(requestError, "Voice message upload failed."));
+      }
       throw requestError;
     } finally {
+      uploadAbortRef.current = null;
       setUpload(null);
     }
   };
@@ -568,30 +783,42 @@ export default function Messenger({ user, onLogout, onUserUpdate }) {
     if (!selected) return;
     const form = new FormData();
     form.append("conversation_id", selected.id);
+    form.append("allow_forward", String(messagePermissions.allow_forward));
+    form.append("allow_save", String(messagePermissions.allow_save));
+    form.append("allow_download", String(messagePermissions.allow_download));
     form.append("file", file);
+    const controller = new AbortController();
+    uploadAbortRef.current = controller;
     setUpload({ name: file.name, progress: 0 });
     setError("");
     try {
-      await api.post("/attachments/upload", form, {
+      const { data } = await api.post("/attachments/upload", form, {
+        signal: controller.signal,
         onUploadProgress: (progress) => setUpload((current) => current && ({
           ...current,
           progress: progress.total ? Math.round((progress.loaded * 100) / progress.total) : 0,
         })),
       });
-      notify("Attachment sent");
-      try {
-        const { data } = await api.get(`/messages/${selected.id}`);
-        setMessages(data.items || []);
-        await loadConversations();
-      } catch {
-        setError("Attachment was sent, but the chat view could not be refreshed.");
+      if (data?.message) {
+        setMessages((current) => uniqueMessage(current, data.message));
       }
+      notify("Attachment sent");
+      loadConversations().catch(() => {});
     } catch (requestError) {
-      setError(parseError(requestError, "Attachment upload failed."));
+      if (requestError?.name === "CanceledError") {
+        notify("Upload cancelled");
+      } else {
+        setError(parseError(requestError, "Attachment upload failed."));
+      }
       throw requestError;
     } finally {
+      uploadAbortRef.current = null;
       setUpload(null);
     }
+  };
+
+  const cancelUpload = () => {
+    uploadAbortRef.current?.abort();
   };
 
   const editMessage = (message) => {
@@ -695,6 +922,37 @@ export default function Messenger({ user, onLogout, onUserUpdate }) {
     loadConversations().catch(() => {});
   };
 
+  const revokeAttachment = async (attachmentId) => {
+    try {
+      await api.post(`/attachments/${attachmentId}/revoke`);
+      setMessages((current) => current.map((m) => m.attachment?.id === attachmentId
+        ? { ...m, attachment: { ...m.attachment, is_revoked: true, download_url: null } }
+        : m));
+      notify("Attachment access revoked");
+    } catch (requestError) {
+      setError(parseError(requestError, "Could not revoke attachment access."));
+    }
+  };
+
+  const votePoll = async (proposalId, optionId) => {
+    try {
+      const { data } = await api.post(`/proposals/${proposalId}/votes`, { option_ids: [optionId] });
+      setMessages((current) => current.map((m) => m.poll_id === data.id ? { ...m, poll: data } : m));
+    } catch (requestError) {
+      setError(parseError(requestError, "Could not record vote."));
+    }
+  };
+
+  const closePoll = async (proposalId) => {
+    try {
+      const { data } = await api.post(`/proposals/${proposalId}/close`);
+      setMessages((current) => current.map((m) => m.poll_id === data.id ? { ...m, poll: data } : m));
+      notify("Poll closed");
+    } catch (requestError) {
+      setError(parseError(requestError, "Could not close poll."));
+    }
+  };
+
   const jumpToMessage = (messageId) => {
     const el = document.getElementById(`msg-${messageId}`);
     if (el) {
@@ -779,11 +1037,138 @@ export default function Messenger({ user, onLogout, onUserUpdate }) {
   const pinnedMessages = messages.filter((m) => m.is_pinned && !m.is_deleted_for_everyone && !m.is_deleted);
   const latestPinned = pinnedMessages[pinnedMessages.length - 1] || null;
   const chatPrefs = selected?.preferences || {};
-  const chatPanelClass = `chat-panel wallpaper-${chatPrefs.wallpaper || "default"} bubble-${chatPrefs.bubble_style || "rounded"} font-${chatPrefs.font_size || "medium"}`;
-  const chatPanelStyle = chatPrefs.background_color ? { backgroundColor: chatPrefs.background_color } : undefined;
+  const sharedTheme = selected?.shared_theme || {};
+  const activeWallpaper = sharedTheme.wallpaper || chatPrefs.wallpaper || "default";
+  const activeBubble = sharedTheme.bubble_style || chatPrefs.bubble_style || "rounded";
+  const activeBg = sharedTheme.background_color || chatPrefs.background_color || "";
+  const activeFont = sharedTheme.font_family === "aurora" ? "'Space Grotesk', 'Inter', system-ui, sans-serif"
+    : sharedTheme.font_family === "serif" ? "Georgia, Cambria, serif"
+      : sharedTheme.font_family === "mono" ? "ui-monospace, SFMono-Regular, monospace"
+        : sharedTheme.font_family === "rounded" ? "'Nunito', 'SF Pro Rounded', system-ui, sans-serif"
+          : undefined;
+  const chatPanelClass = `chat-panel wallpaper-${activeWallpaper} bubble-${activeBubble} font-${chatPrefs.font_size || "medium"}`;
+  const chatPanelStyle = {
+    ...(activeBg ? { backgroundColor: activeBg } : {}),
+    ...(activeFont ? { fontFamily: activeFont } : {}),
+    ...(sharedTheme.accent_color ? { "--accent": sharedTheme.accent_color } : {}),
+  };
+
+  const sendLocation = async (payload) => {
+    if (!selected) return;
+    setLocationOpen(false);
+    try {
+      const { data } = await api.post(`/conversations/${selected.id}/location`, payload);
+      setMessages((curr) => (curr.some((m) => m.id === data.id) ? curr : [...curr, data]));
+      notify(payload.is_live ? "Live location sharing started" : "Location shared");
+      if (payload.is_live && data.location?.id && navigator.geolocation) {
+        let lastSent = Date.now();
+        if (liveWatchRef.current) navigator.geolocation.clearWatch(liveWatchRef.current);
+        liveWatchRef.current = navigator.geolocation.watchPosition(
+          (pos) => {
+            if (Date.now() - lastSent < 15000) return;
+            lastSent = Date.now();
+            api.patch(`/locations/${data.location.id}`, {
+              latitude: pos.coords.latitude,
+              longitude: pos.coords.longitude,
+              accuracy: pos.coords.accuracy,
+            }).catch(() => {});
+          },
+          () => {},
+          { enableHighAccuracy: true, maximumAge: 10000 }
+        );
+      }
+    } catch (err) {
+      setError(err?.response?.data?.detail?.message || "Could not share location.");
+    }
+  };
+
+  const stopLiveLocation = async (locationId) => {
+    if (liveWatchRef.current && navigator.geolocation) {
+      navigator.geolocation.clearWatch(liveWatchRef.current);
+      liveWatchRef.current = null;
+    }
+    try {
+      await api.post(`/locations/${locationId}/stop`);
+      notify("Live location sharing stopped");
+    } catch (err) {
+      setError(err?.response?.data?.detail?.message || "Could not stop live location.");
+    }
+  };
+
+  const startCall = async (callType) => {
+    if (!selected || !startGlobalCall) return;
+    try {
+      await startGlobalCall(selected.id, callType);
+    } catch (err) {
+      setError(err?.response?.data?.detail?.message || "Could not start call.");
+    }
+  };
+
+  // Restore saved draft when switching conversations & handle Cmd/Ctrl+K shortcut
+  useEffect(() => {
+    if (!selected?.id) return;
+    try {
+      const savedDraft = localStorage.getItem(`lan_draft:${selected.id}`) || "";
+      setDraft(savedDraft);
+    } catch {
+      /* ignore storage errors */
+    }
+  }, [selected?.id]);
+
+  useEffect(() => {
+    if (!selected?.id || editing) return;
+    try {
+      if (draft) localStorage.setItem(`lan_draft:${selected.id}`, draft);
+      else localStorage.removeItem(`lan_draft:${selected.id}`);
+    } catch {
+      /* ignore storage errors */
+    }
+  }, [draft, selected?.id, editing]);
+
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setGlobalSearchOpen(true);
+      } else if (e.key === "Escape") {
+        setFindOpen(false);
+        setGlobalSearchOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  const totalUnread = conversations.reduce(
+    (sum, item) => sum + (item.is_archived ? 0 : Number(item.unread_count || 0)),
+    0
+  );
 
   return (
-    <main className={`messenger ${dark ? "dark" : "light"} ${profileOpen ? "has-profile" : ""} ${isMobileClass}`}>
+    <main className={`messenger wa-three-panel ${dark ? "dark" : "light"} ${profileOpen ? "has-profile" : ""} ${isMobileClass}`}>
+      <NavRail
+        user={user}
+        dark={dark}
+        sleepMode={sleepMode}
+        unreadTotal={totalUnread}
+        activeSection={sidebarFilter === "Groups" ? "groups" : "chats"}
+        onSelectChats={() => { setCallsPageOpen(false); setSidebarFilter("All"); setMobileOpen(true); }}
+        onSelectGroups={() => { setCallsPageOpen(false); setSidebarFilter("Groups"); setMobileOpen(true); }}
+        onOpenUpdates={() => setUpdatesOpen(true)}
+        onOpenCalls={() => { setCallsPageOpen(true); setMobileOpen(false); }}
+        onOpenStorage={() => setStorageOpen(true)}
+        onOpenInvite={() => setInviteOpen(true)}
+        onOpenSettings={() => setSettingsOpen(true)}
+        onToggleTheme={toggleTheme}
+        onToggleSleepMode={() => {
+          setSleepMode((prev) => {
+            const next = !prev;
+            localStorage.setItem("lan_sleep_mode", next ? "1" : "0");
+            return next;
+          });
+        }}
+        onLogout={onLogout}
+      />
       <ConversationSidebar
         user={user}
         conversations={conversations}
@@ -791,7 +1176,7 @@ export default function Messenger({ user, onLogout, onUserUpdate }) {
         search={search}
         selected={selected}
         dark={dark}
-        onThemeToggle={() => setDark((value) => !value)}
+        onThemeToggle={toggleTheme}
         onLogout={onLogout}
         onSearch={setSearch}
         onSelect={(conversation) => { setSelected(conversation); setMobileOpen(false); setProfileOpen(false); }}
@@ -800,10 +1185,33 @@ export default function Messenger({ user, onLogout, onUserUpdate }) {
         onNewGroup={() => { setGroupError(""); setGroupOpen(true); }}
         onOpenProfileSettings={() => setSettingsOpen(true)}
         onOpenSavedMessages={() => setSavedOpen(true)}
+        onOpenCallHistory={() => { setCallsPageOpen(true); setMobileOpen(false); }}
+        onOpenUpdates={() => setUpdatesOpen(true)}
+        onOpenStorage={() => setStorageOpen(true)}
+        onConversationsRefresh={() => loadConversations()}
+        onOpenContactInfo={() => setProfileOpen(true)}
+        filter={sidebarFilter}
+        onFilterChange={setSidebarFilter}
         mobileOpen={mobileOpen}
         loading={conversationsLoading}
       />
 
+      {callsPageOpen ? (
+        <CallsPage
+          currentUser={user}
+          onBack={() => setCallsPageOpen(false)}
+          onCallBack={async (convId, callType) => {
+            const target = conversations.find((c) => c.id === convId);
+            if (target) setSelected(target);
+            setCallsPageOpen(false);
+            try {
+              await startGlobalCall?.(convId, callType);
+            } catch (err) {
+              setError(err?.response?.data?.detail?.message || "Could not start call.");
+            }
+          }}
+        />
+      ) : (
       <section className={chatPanelClass} style={chatPanelStyle}>
         {selected ? (
           <>
@@ -830,20 +1238,40 @@ export default function Messenger({ user, onLogout, onUserUpdate }) {
                   <button type="button" className="icon-button" onClick={() => { setFindOpen(false); setMessageSearch(""); setDateSearch(""); }} aria-label="Close search"><X size={15} /></button>
                 </div>
               )}
-              <div className="chat-header-actions">
-                {pinnedMessages.length > 0 && (
-                  <button type="button" className="icon-button scheduled-header-btn" title="Pinned messages" aria-label="Pinned messages" onClick={() => setPinnedOpen(true)}>
-                    <Pin size={18} />
-                    <span className="scheduled-badge">{pinnedMessages.length}</span>
-                  </button>
-                )}
-                <button type="button" className="icon-button scheduled-header-btn" title="Scheduled messages" aria-label="Scheduled messages" onClick={() => { loadScheduledMessages(selected.id); setScheduledListOpen(true); }}>
-                  <CalendarClock size={18} />
-                  {scheduledItems.length > 0 && <span className="scheduled-badge">{scheduledItems.length}</span>}
+              <div className="chat-header-actions" style={{ position: "relative" }}>
+                <button
+                  type="button"
+                  className="icon-button"
+                  title={isGroup ? "Group voice call" : "Voice call"}
+                  aria-label={isGroup ? "Group voice call" : "Voice call"}
+                  onClick={() => startCall("voice")}
+                >
+                  <Phone size={18} />
                 </button>
-                <button type="button" className="icon-button" title="Search messages" aria-label="Search messages" onClick={() => setFindOpen((value) => !value)}><Search size={18} /></button>
-                <button type="button" className="icon-button" title={selected.is_archived ? "Restore conversation" : "Archive conversation"} aria-label={selected.is_archived ? "Restore conversation" : "Archive conversation"} onClick={toggleArchiveConversation}>{selected.is_archived ? <ArchiveRestore size={18} /> : <Archive size={18} />}</button>
-                <button type="button" className={profileOpen ? "icon-button active" : "icon-button"} title="Conversation details" aria-label="Conversation details" onClick={() => setProfileOpen((value) => !value)}><Info size={18} /></button>
+                <button
+                  type="button"
+                  className="icon-button"
+                  title={isGroup ? "Group video call" : "Video call"}
+                  aria-label={isGroup ? "Group video call" : "Video call"}
+                  onClick={() => startCall("video")}
+                >
+                  <Video size={18} />
+                </button>
+                <button type="button" className="icon-button" title="Search in chat" aria-label="Search messages" onClick={() => setFindOpen((value) => !value)}><Search size={18} /></button>
+                <button type="button" className={headerMenuOpen ? "icon-button active" : "icon-button"} title="More options" aria-label="More options" onClick={() => setHeaderMenuOpen((v) => !v)}><MoreVertical size={18} /></button>
+                {headerMenuOpen && (
+                  <div className="message-menu" style={{ top: 42, right: 0, minWidth: 195, zIndex: 50 }} onClick={() => setHeaderMenuOpen(false)}>
+                    <button type="button" onClick={() => setProfileOpen(true)}><Info size={14} /> Chat details &amp; media</button>
+                    <button type="button" onClick={() => setPriorityInboxOpen(true)}><Inbox size={14} /> Priority inbox</button>
+                    <button type="button" onClick={() => setTimelineOpen(true)}><CalendarDays size={14} /> Timeline &amp; events</button>
+                    <button type="button" onClick={() => setDecisionsOpen(true)}><Vote size={14} /> Polls &amp; decisions</button>
+                    <button type="button" onClick={() => { loadScheduledMessages(selected.id); setScheduledListOpen(true); }}><CalendarClock size={14} /> Scheduled ({scheduledItems.length})</button>
+                    {pinnedMessages.length > 0 && (
+                      <button type="button" onClick={() => setPinnedOpen(true)}><Pin size={14} /> Pinned ({pinnedMessages.length})</button>
+                    )}
+                    <button type="button" onClick={toggleArchiveConversation}>{selected.is_archived ? <><ArchiveRestore size={14} /> Unarchive chat</> : <><Archive size={14} /> Archive chat</>}</button>
+                  </div>
+                )}
               </div>
             </header>
             {latestPinned && (
@@ -862,34 +1290,90 @@ export default function Messenger({ user, onLogout, onUserUpdate }) {
             )}
             {error && <div className="chat-alert" role="status"><span>{error}</span><button type="button" onClick={() => setError("")} aria-label="Dismiss error"><X size={15} /></button></div>}
             <div className="chat-body">
-              <MessageList
-                messages={messages}
-                loading={messagesLoading}
-                query={messageSearch}
-                dateQuery={dateSearch}
-                user={user}
-                isGroup={isGroup}
-                onReply={(message) => { setReplyTo(message); setEditing(null); }}
-                onEdit={editMessage}
-                onDelete={deleteMessage}
-                onCopy={copyMessage}
-                onReact={reactToMessage}
-                onRead={markMessageRead}
-                onForward={(message) => setForwardTarget(message)}
-                onPin={togglePinMessage}
-                onSave={toggleSaveMessage}
-                participants={selected.participant_details || []}
-              />
-              {typingUser && <div className="typing-indicator"><span className="typing-dots"><i /><i /><i /></span>{typingUser} is typing</div>}
-              {connection !== "connected" && <div className="connection-banner">{connection === "reconnecting" ? "Connection interrupted — reconnecting…" : "Connecting to live chat…"}</div>}
-              {(selected.is_blocked_by_me || selected.has_blocked_me) && (
-                <div className="connection-banner blocked-banner" role="status">
-                  {selected.is_blocked_by_me
-                    ? "You blocked this user. Unblock them in Chat details or Account settings to send messages."
-                    : "You cannot send messages to this user."}
+              {selected.is_locked && !unlockedChatIds.has(selected.id) ? (
+                <div className="welcome-panel" style={{ padding: 24 }}>
+                  <div className="welcome-empty-icon"><Lock size={28} /></div>
+                  <h2>Locked chat</h2>
+                  <p>Enter your PIN to view messages in this conversation.</p>
+                  <form
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      setUnlockBusy(true);
+                      setUnlockError("");
+                      try {
+                        await api.post(`/conversations/${selected.id}/unlock`, { pin: unlockPin });
+                        setUnlockedChatIds((prev) => new Set(prev).add(selected.id));
+                        setUnlockPin("");
+                      } catch (err) {
+                        setUnlockError(err?.response?.data?.detail?.message || "Incorrect PIN.");
+                      } finally {
+                        setUnlockBusy(false);
+                      }
+                    }}
+                    style={{ display: "flex", flexDirection: "column", gap: 10, width: "100%", maxWidth: 260, marginTop: 12 }}
+                  >
+                    <input
+                      type="password"
+                      inputMode="numeric"
+                      pattern="\d{4,8}"
+                      maxLength={8}
+                      required
+                      value={unlockPin}
+                      onChange={(e) => setUnlockPin(e.target.value.replace(/\D/g, ""))}
+                      placeholder="Enter PIN (4–8 digits)"
+                      style={{
+                        padding: "10px 14px",
+                        borderRadius: 10,
+                        border: "1px solid var(--wa-border)",
+                        background: "var(--wa-surface)",
+                        color: "var(--wa-text)",
+                        textAlign: "center",
+                        letterSpacing: "0.2em",
+                      }}
+                    />
+                    {unlockError && <small style={{ color: "#f87171" }}>{unlockError}</small>}
+                    <button type="submit" className="primary-button" disabled={unlockBusy}>
+                      {unlockBusy ? "Verifying…" : "Unlock chat"}
+                    </button>
+                  </form>
                 </div>
+              ) : (
+                <>
+                  <MessageList
+                    messages={messages}
+                    loading={messagesLoading}
+                    query={messageSearch}
+                    dateQuery={dateSearch}
+                    user={user}
+                    isGroup={isGroup}
+                    onReply={(message) => { setReplyTo(message); setEditing(null); }}
+                    onEdit={editMessage}
+                    onDelete={deleteMessage}
+                    onCopy={copyMessage}
+                    onReact={reactToMessage}
+                    onRead={markMessageRead}
+                    onForward={(message) => setForwardTarget(message)}
+                    onPin={togglePinMessage}
+                    onSave={toggleSaveMessage}
+                    onRevokeAttachment={revokeAttachment}
+                    onVotePoll={votePoll}
+                    onClosePoll={closePoll}
+                    onStopLiveLocation={stopLiveLocation}
+                    participants={selected.participant_details || []}
+                  />
+                  {typingUser && <div className="typing-indicator"><span className="typing-dots"><i /><i /><i /></span>{typingUser} is typing</div>}
+                  {connection !== "connected" && <div className="connection-banner">{connection === "reconnecting" ? "Connection interrupted — reconnecting…" : "Connecting to live chat…"}</div>}
+                  {(selected.is_blocked_by_me || selected.has_blocked_me) && (
+                    <div className="connection-banner blocked-banner" role="status">
+                      {selected.is_blocked_by_me
+                        ? "You blocked this user. Unblock them in Chat details or Account settings to send messages."
+                        : "You cannot send messages to this user."}
+                    </div>
+                  )}
+                </>
               )}
             </div>
+            {!(selected.is_locked && !unlockedChatIds.has(selected.id)) && (
             <MessageComposer
               draft={draft}
               onDraftChange={changeDraft}
@@ -901,21 +1385,29 @@ export default function Messenger({ user, onLogout, onUserUpdate }) {
               onCancelEdit={() => { setEditing(null); setDraft(""); }}
               onUpload={uploadFile}
               onSendVoice={sendVoiceMessage}
+              onSendSticker={sendStickerMessage}
               onOpenSchedule={() => setScheduleOpen(true)}
+              onOpenLocation={() => setLocationOpen(true)}
+              permissions={messagePermissions}
+              onPermissionsChange={updateMessagePermissions}
+              onCancelUpload={cancelUpload}
               upload={upload}
               disabled={Boolean(selected.is_blocked_by_me || selected.has_blocked_me)}
             />
+            )}
           </>
         ) : (
           <div className="welcome-panel">
-            <div className="welcome-art"><span className="art-orbit orbit-one" /><span className="art-orbit orbit-two" /><div className="welcome-mark"><span>LM</span></div></div>
-            <span className="eyebrow">YOUR PRIVATE NETWORK</span>
-            <h1>Conversations, closer.</h1>
-            <p>Find someone in your network or create a group to get started.</p>
+            <div className="welcome-empty-icon">
+              <MessageCircle size={32} />
+            </div>
+            <h2>Your conversations</h2>
+            <p>Select a chat to start messaging.</p>
             {error && <div className="chat-alert" role="status"><span>{error}</span><button type="button" onClick={() => setError("")}><X size={15} /></button></div>}
           </div>
         )}
       </section>
+      )}
 
       {selected && (
         <ProfilePanel
@@ -937,12 +1429,27 @@ export default function Messenger({ user, onLogout, onUserUpdate }) {
           onPreferencesUpdated={(prefs) => {
             setSelected((curr) => curr ? { ...curr, preferences: prefs } : curr);
             setConversations((curr) => curr.map((item) => item.id === selected.id ? { ...item, preferences: prefs } : item));
-            notify("Chat preferences saved");
+            notify("Personal preferences saved");
+          }}
+          onSharedThemeUpdated={(data) => {
+            setSelected((curr) => curr ? { ...curr, shared_theme: data.shared_theme } : curr);
+            setConversations((curr) => curr.map((item) => item.id === data.conversation_id ? { ...item, shared_theme: data.shared_theme } : item));
+            notify("Shared chat theme updated for everyone");
           }}
           onBlockChanged={({ is_blocked_by_me }) => {
             setSelected((curr) => curr ? { ...curr, is_blocked_by_me } : curr);
             setConversations((curr) => curr.map((item) => item.id === selected.id ? { ...item, is_blocked_by_me } : item));
             notify(is_blocked_by_me ? "User blocked" : "User unblocked");
+          }}
+          onLockChanged={({ is_locked }) => {
+            setSelected((curr) => curr ? { ...curr, is_locked } : curr);
+            setConversations((curr) => curr.map((item) => item.id === selected.id ? { ...item, is_locked } : item));
+            setUnlockedChatIds((prev) => {
+              const next = new Set(prev);
+              next.delete(selected.id);
+              return next;
+            });
+            notify(is_locked ? "Chat locked" : "Chat lock removed");
           }}
         />
       )}
@@ -1002,6 +1509,20 @@ export default function Messenger({ user, onLogout, onUserUpdate }) {
           onJumpToConversation={jumpToSavedConversation}
         />
       )}
+      {decisionsOpen && selected && <DecisionsDialog conversation={selected} onClose={() => setDecisionsOpen(false)} />}
+      {timelineOpen && selected && <TimelineDialog conversation={selected} onClose={() => setTimelineOpen(false)} />}
+      {locationOpen && selected && <LocationPickerDialog onSend={sendLocation} onClose={() => setLocationOpen(false)} />}
+      {inviteOpen && <InviteDialog onClose={() => setInviteOpen(false)} />}
+      {priorityInboxOpen && <PriorityInboxDialog onClose={() => setPriorityInboxOpen(false)} onJumpToConversation={jumpToSavedConversation} />}
+      {globalSearchOpen && (
+        <GlobalSearchDialog
+          onClose={() => setGlobalSearchOpen(false)}
+          onSelectConversation={(convId, msgId) => jumpToSavedConversation(convId, msgId)}
+          onSelectUser={(person) => openUser(person)}
+        />
+      )}
+      {updatesOpen && <UpdatesDialog currentUser={user} onClose={() => setUpdatesOpen(false)} />}
+      {storageOpen && <StorageManagerDialog onClose={() => setStorageOpen(false)} />}
       {toast && <div className="toast-notice" role="status"><span className="toast-check">✓</span>{toast}</div>}
     </main>
   );

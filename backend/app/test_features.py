@@ -524,7 +524,8 @@ class FeatureIntegrationTests(unittest.IsolatedAsyncioTestCase):
             # When u1 has read_receipts_enabled=False, reading u2's message does not record read receipt
             msg = await send_message(MessageCreate(conversation_id=self.conv_id, content="Check receipt"), u2, db)
             read_res = await read_message(msg["id"], u1, db)
-            self.assertFalse(read_res["read"])
+            self.assertTrue(read_res["read"])
+            self.assertFalse(read_res["receipt_sent"])
 
     async def test_9_pinned_messages_customization_and_interactions(self):
         async with AsyncSessionLocal() as db:

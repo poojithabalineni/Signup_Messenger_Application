@@ -25,6 +25,9 @@ api.interceptors.request.use((config) => {
   // Let the browser set multipart/form-data with the proper boundary for FormData uploads.
   if (config.data instanceof FormData && config.headers) {
     delete config.headers["Content-Type"];
+    if (!config.timeout || config.timeout < 300000) {
+      config.timeout = 300000;
+    }
   }
   return config;
 });

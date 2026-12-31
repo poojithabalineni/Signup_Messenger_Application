@@ -6,6 +6,8 @@ import SignupPage from "./pages/SignupPage";
 import ForgotPasswordPage from "./pages/ForgotPasswordPage";
 import AccountRecoveryPage from "./pages/AccountRecoveryPage";
 import Messenger from "./pages/Messenger";
+import { CallProvider } from "./context/CallContext";
+import { ThemeProvider } from "./context/ThemeContext";
 
 export default function App() {
   const [user, setUser] = useState(() => {
@@ -36,13 +38,17 @@ export default function App() {
   };
 
   return (
-    <Routes>
-      <Route path="/login" element={user ? <Navigate to="/" /> : <Login onLogin={login} />} />
-      <Route path="/register" element={user ? <Navigate to="/" /> : <SignupPage />} />
-      <Route path="/signup" element={user ? <Navigate to="/" /> : <SignupPage />} />
-      <Route path="/forgot-password" element={user ? <Navigate to="/" /> : <ForgotPasswordPage />} />
-      <Route path="/account-recovery" element={user ? <Navigate to="/" /> : <AccountRecoveryPage />} />
-      <Route path="/" element={user ? <Messenger user={user} onLogout={logout} onUserUpdate={updateUser} /> : <Navigate to="/login" />} />
-    </Routes>
+    <ThemeProvider>
+      <CallProvider user={user}>
+        <Routes>
+          <Route path="/login" element={user ? <Navigate to="/" /> : <Login onLogin={login} />} />
+          <Route path="/register" element={user ? <Navigate to="/" /> : <SignupPage onLogin={login} />} />
+          <Route path="/signup" element={user ? <Navigate to="/" /> : <SignupPage onLogin={login} />} />
+          <Route path="/forgot-password" element={user ? <Navigate to="/" /> : <ForgotPasswordPage />} />
+          <Route path="/account-recovery" element={user ? <Navigate to="/" /> : <AccountRecoveryPage />} />
+          <Route path="/" element={user ? <Messenger user={user} onLogout={logout} onUserUpdate={updateUser} /> : <Navigate to="/login" />} />
+        </Routes>
+      </CallProvider>
+    </ThemeProvider>
   );
 }

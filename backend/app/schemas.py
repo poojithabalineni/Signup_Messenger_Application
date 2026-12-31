@@ -165,10 +165,191 @@ class ConversationPreferenceUpdate(BaseModel):
     bubble_style: Optional[Literal["rounded", "compact", "classic"]] = None
     font_size: Optional[Literal["small", "medium", "large"]] = None
     notifications_enabled: Optional[bool] = None
+    default_message_permissions: Optional[dict[str, bool]] = None
 
 
 class ForwardMessageRequest(BaseModel):
     target_conversation_id: str
+
+
+class WorkspaceCreate(BaseModel):
+    title: str = Field(min_length=2, max_length=120)
+    description: Optional[str] = Field(default=None, max_length=500)
+
+
+class WorkspaceItemCreate(BaseModel):
+    item_type: Literal["document", "link", "note", "milestone"]
+    title: str = Field(min_length=1, max_length=160)
+    content: Optional[str] = Field(default=None, max_length=10000)
+    url: Optional[str] = Field(default=None, max_length=1000)
+    source_message_id: Optional[str] = None
+    attachment_id: Optional[str] = None
+    due_at: Optional[datetime] = None
+
+
+class WorkspaceItemUpdate(BaseModel):
+    title: Optional[str] = Field(default=None, min_length=1, max_length=160)
+    content: Optional[str] = Field(default=None, max_length=10000)
+    url: Optional[str] = Field(default=None, max_length=1000)
+    due_at: Optional[datetime] = None
+    status: Optional[Literal["active", "completed", "archived"]] = None
+
+
+class ProposalCreate(BaseModel):
+    title: str = Field(min_length=2, max_length=200)
+    description: Optional[str] = Field(default=None, max_length=5000)
+    options: list[str] = Field(min_length=2, max_length=10)
+    voting_mode: Literal["single", "multi"] = "single"
+    is_anonymous: bool = False
+    deadline_at: Optional[datetime] = None
+
+
+class VoteRequest(BaseModel):
+    option_ids: list[str] = Field(min_length=1, max_length=10)
+
+
+class VaultItemCreate(BaseModel):
+    item_type: Literal["message", "link", "attachment", "note"]
+    title: str = Field(min_length=1, max_length=200)
+    content: Optional[str] = Field(default=None, max_length=10000)
+    url: Optional[str] = Field(default=None, max_length=1000)
+    category: str = Field(default="general", min_length=1, max_length=60)
+    tags: list[str] = Field(default_factory=list, max_length=15)
+    source_conversation_id: Optional[str] = None
+    source_message_id: Optional[str] = None
+    attachment_id: Optional[str] = None
+
+
+class VaultItemUpdate(BaseModel):
+    title: Optional[str] = Field(default=None, min_length=1, max_length=200)
+    content: Optional[str] = Field(default=None, max_length=10000)
+    url: Optional[str] = Field(default=None, max_length=1000)
+    category: Optional[str] = Field(default=None, min_length=1, max_length=60)
+    tags: Optional[list[str]] = Field(default=None, max_length=15)
+
+
+class InboxSettingsUpdate(BaseModel):
+    classification_enabled: Optional[bool] = None
+    rules_json: Optional[dict[str, Any]] = None
+    muted_categories: Optional[list[Literal["urgent", "important", "personal", "work", "low", "neutral"]]] = None
+
+
+class MessageCategoryUpdate(BaseModel):
+    category: Literal["urgent", "important", "personal", "work", "low", "neutral"]
+
+
+class OfflineSyncMessageItem(BaseModel):
+    client_message_id: str = Field(min_length=1, max_length=100)
+    conversation_id: str
+    content: str = Field(min_length=1, max_length=10000)
+    reply_to: Optional[str] = None
+
+
+class OfflineSyncRequest(BaseModel):
+    messages: list[OfflineSyncMessageItem] = Field(min_length=1, max_length=50)
+
+
+class TimelineEventCreate(BaseModel):
+    event_type: Literal["milestone", "decision", "deadline", "note"] = "milestone"
+    title: str = Field(min_length=1, max_length=200)
+    description: Optional[str] = Field(default=None, max_length=5000)
+    event_at: datetime
+    source_message_id: Optional[str] = None
+    reminder_minutes_before: Optional[int] = Field(default=None, ge=1, le=10080)
+    pin_to_chat: bool = True
+
+
+class TimelineEventUpdate(BaseModel):
+    title: Optional[str] = Field(default=None, min_length=1, max_length=200)
+    description: Optional[str] = Field(default=None, max_length=5000)
+    event_at: Optional[datetime] = None
+    reminder_minutes_before: Optional[int] = Field(default=None, ge=0, le=10080)
+    status: Optional[Literal["suggested", "confirmed", "due", "started", "completed", "cancelled", "dismissed"]] = None
+
+
+class SharedThemeUpdate(BaseModel):
+    wallpaper: Optional[str] = Field(default=None, max_length=40)
+    background_color: Optional[str] = Field(default=None, max_length=32)
+    font_family: Optional[str] = Field(default=None, max_length=40)
+    bubble_style: Optional[str] = Field(default=None, max_length=30)
+    accent_color: Optional[str] = Field(default=None, max_length=32)
+
+
+class LocationMessageCreate(BaseModel):
+    latitude: float = Field(ge=-90.0, le=90.0)
+    longitude: float = Field(ge=-180.0, le=180.0)
+    accuracy: Optional[float] = Field(default=None, ge=0.0)
+    label: Optional[str] = Field(default=None, max_length=200)
+    is_live: bool = False
+    duration_minutes: Optional[int] = Field(default=None, ge=1, le=480)
+
+
+class LocationMessageUpdate(BaseModel):
+    latitude: float = Field(ge=-90.0, le=90.0)
+    longitude: float = Field(ge=-180.0, le=180.0)
+    accuracy: Optional[float] = Field(default=None, ge=0.0)
+
+
+class CallCreate(BaseModel):
+    call_type: Literal["voice", "video"] = "voice"
+
+
+class AISettingsUpdate(BaseModel):
+    ai_enabled: Optional[bool] = None
+    smart_replies_enabled: Optional[bool] = None
+    summaries_enabled: Optional[bool] = None
+    rewrite_enabled: Optional[bool] = None
+    assistant_enabled: Optional[bool] = None
+    preferred_tone: Optional[Literal["neutral", "friendly", "concise", "professional"]] = None
+
+
+class SemanticSearchRequest(BaseModel):
+    query: str = Field(min_length=2, max_length=500)
+    conversation_id: Optional[str] = None
+    limit: int = Field(default=10, ge=1, le=50)
+
+
+class SmartReplyRequest(BaseModel):
+    conversation_id: str
+    tone: Literal["neutral", "friendly", "concise", "professional"] = "neutral"
+
+
+class RewriteRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=4000)
+    tone: Literal["neutral", "friendly", "concise", "professional"] = "professional"
+
+
+class AssistantQueryRequest(BaseModel):
+    query: str = Field(min_length=2, max_length=1000)
+    conversation_id: Optional[str] = None
+
+
+class TaskCreate(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    description: Optional[str] = Field(default=None, max_length=2000)
+    conversation_id: Optional[str] = None
+    source_message_id: Optional[str] = None
+    assignee_id: Optional[str] = None
+    due_at: Optional[datetime] = None
+    reminder_at: Optional[datetime] = None
+
+
+class TaskUpdate(BaseModel):
+    title: Optional[str] = Field(default=None, min_length=1, max_length=200)
+    description: Optional[str] = Field(default=None, max_length=2000)
+    assignee_id: Optional[str] = None
+    due_at: Optional[datetime] = None
+    reminder_at: Optional[datetime] = None
+    status: Optional[Literal["open", "in_progress", "done"]] = None
+
+
+class CheckInCreate(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    note: Optional[str] = Field(default=None, max_length=500)
+    deadline_at: datetime
+    recipient_ids: list[str] = Field(min_length=1, max_length=20)
+    location_enabled: bool = False
+    location_expires_minutes: int = Field(default=60, ge=5, le=1440)
 
 
 class ChangePasswordRequest(BaseModel):
@@ -202,12 +383,27 @@ class ConversationResponse(BaseModel):
     created_at: datetime
 
 
+class MessagePermissionPolicy(BaseModel):
+    allow_forward: bool = True
+    allow_download: bool = True
+    allow_save: bool = True
+    expires_in_seconds: Optional[int] = Field(default=None, ge=60, le=31536000)
+
+
+class MessagePermissionUpdate(BaseModel):
+    allow_forward: Optional[bool] = None
+    allow_download: Optional[bool] = None
+    allow_save: Optional[bool] = None
+    expires_in_seconds: Optional[int] = Field(default=None, ge=0, le=31536000)
+
+
 class MessageCreate(BaseModel):
     conversation_id: str
     message_type: str = Field(default="text", pattern=r"^(text|attachment|voice)$")
     content: Optional[str] = Field(default=None, max_length=10000)
     reply_to: Optional[str] = None
     attachment_id: Optional[str] = None
+    permissions: Optional[MessagePermissionPolicy] = None
 
     @model_validator(mode="after")
     def text_content(self):

@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
-import { Ban, Download, FileText, Image, Link2, Palette, ShieldCheck, Timer, Users, X } from "lucide-react";
+import { Ban, Download, FileText, Image, Link2, Lock, Palette, ShieldCheck, Timer, Unlock, Users, X } from "lucide-react";
 import Avatar from "./Avatar";
 import api from "../api";
 import ChatCustomizationDialog from "./ChatCustomizationDialog";
 import DisappearingMessagesDialog, { formatDisappearingLabel } from "./DisappearingMessagesDialog";
+import E2EESecurityDialog from "./E2EESecurityDialog";
 
 function formatSize(bytes = 0) {
   if (bytes < 1024) return `${bytes} B`;
@@ -30,7 +31,7 @@ async function downloadFile(attachment) {
   URL.revokeObjectURL(url);
 }
 
-export default function ProfilePanel({ conversation, person, isOpen, onClose, onConversationUpdated, onPreferencesUpdated, onBlockChanged }) {
+export default function ProfilePanel({ conversation, person, isOpen, onClose, onConversationUpdated, onPreferencesUpdated, onSharedThemeUpdated, onBlockChanged, onLockChanged }) {
   const [attachments, setAttachments] = useState([]);
   const [mediaFilter, setMediaFilter] = useState("all");
   const [loading, setLoading] = useState(false);
@@ -40,6 +41,11 @@ export default function ProfilePanel({ conversation, person, isOpen, onClose, on
   const [disappearingBusy, setDisappearingBusy] = useState(false);
   const [blockConfirmOpen, setBlockConfirmOpen] = useState(false);
   const [blockBusy, setBlockBusy] = useState(false);
+  const [lockOpen, setLockOpen] = useState(false);
+  const [e2eeOpen, setE2eeOpen] = useState(false);
+  const [lockPin, setLockPin] = useState("");
+  const [lockBusy, setLockBusy] = useState(false);
+  const [lockError, setLockError] = useState("");
   const isGroup = (conversation?.conversation_type || conversation?.type) === "group";
   const members = conversation?.participant_details || [];
   const disappearingDuration = conversation?.disappearing_duration_seconds || 0;
@@ -149,6 +155,40 @@ export default function ProfilePanel({ conversation, person, isOpen, onClose, on
             Wallpaper, bubble style, font size, and notification preferences for your view only.
           </small>
         </section>
+        <section className="profile-section privacy-section">
+          <h3>Chat lock</h3>
+          <div className="disappearing-summary-row">
+            <span>
+              {conversation?.is_locked ? <Lock size={15} /> : <Unlock size={15} />}
+              <b>{conversation?.is_locked ? "Locked" : "Unlocked"}</b>
+            </span>
+            <button
+              type="button"
+              className="secondary-button"
+              onClick={() => { setLockPin(""); setLockError(""); setLockOpen(true); }}
+            >
+              {conversation?.is_locked ? "Remove lock" : "Lock chat"}
+            </button>
+          </div>
+          <small className="privacy-subnote">
+            Protect this conversation with a 4–8 digit PIN (stored securely as a bcrypt hash on the server).
+          </small>
+        </section>
+        <section className="profile-section privacy-section">
+          <h3>Encryption &amp; security</h3>
+          <div className="disappearing-summary-row">
+            <span>
+              <ShieldCheck size={15} />
+              <b>Device security code</b>
+            </span>
+            <button type="button" className="secondary-button" onClick={() => setE2eeOpen(true)}>
+              Verify
+            </button>
+          </div>
+          <small className="privacy-subnote">
+            View this device&apos;s ECDH P-256 public fingerprint{!isGroup && person ? ` and ${person.full_name || person.username}'s registered devices` : ""}.
+          </small>
+        </section>
         {!isGroup && person && (
           <section className="profile-section privacy-section">
             <h3>Privacy & blocking</h3>
@@ -221,6 +261,7 @@ export default function ProfilePanel({ conversation, person, isOpen, onClose, on
           conversation={conversation}
           onClose={() => setCustomOpen(false)}
           onSaved={(prefs) => onPreferencesUpdated?.(prefs)}
+          onSharedThemeSaved={(data) => onSharedThemeUpdated?.(data)}
         />
       )}
       {disappearingOpen && conversation && (
@@ -228,6 +269,83 @@ export default function ProfilePanel({ conversation, person, isOpen, onClose, on
           conversation={conversation}
           onClose={() => setDisappearingOpen(false)}
           onUpdated={(data) => onConversationUpdated?.(data)}
+        />
+      )}
+      {lockOpen && conversation && (
+        <div className="modal-backdrop" role="presentation" onClick={lockBusy ? undefined : () => setLockOpen(false)}>
+          <section className="group-modal" role="dialog" aria-modal="true" aria-labelledby="lock-modal-title" onClick={(e) => e.stopPropagation()}>
+            <header>
+              <div>
+                <span className="eyebrow">CHAT LOCK</span>
+                <h2 id="lock-modal-title">{conversation.is_locked ? "Remove chat lock" : "Lock this conversation"}</h2>
+              </div>
+              <button type="button" className="icon-button" disabled={lockBusy} onClick={() => setLockOpen(false)} aria-label="Close chat lock">
+                <X size={18} />
+              </button>
+            </header>
+            <form
+              className="disappearing-form"
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!/^\d{4,8}$/.test(lockPin)) {
+                  setLockError("PIN must be 4 to 8 digits.");
+                  return;
+                }
+                setLockBusy(true);
+                setLockError("");
+                try {
+                  if (conversation.is_locked) {
+                    await api.post(`/conversations/${conversation.id}/unlock`, { pin: lockPin, remove_lock: true });
+                    onLockChanged?.({ is_locked: false });
+                  } else {
+                    await api.post(`/conversations/${conversation.id}/lock`, { pin: lockPin });
+                    onLockChanged?.({ is_locked: true });
+                  }
+                  setLockOpen(false);
+                } catch (err) {
+                  setLockError(err?.response?.data?.detail?.message || "Could not update chat lock.");
+                } finally {
+                  setLockBusy(false);
+                }
+              }}
+            >
+              <p className="disappearing-note">
+                <Lock size={15} />
+                <span>
+                  {conversation.is_locked
+                    ? "Enter your current PIN to remove the lock from this conversation."
+                    : "Choose a 4–8 digit PIN. The chat preview will be hidden until unlocked."}
+                </span>
+              </p>
+              <label className="privacy-row">
+                <span>PIN (4–8 digits)</span>
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  pattern="\d{4,8}"
+                  maxLength={8}
+                  required
+                  autoFocus
+                  value={lockPin}
+                  onChange={(e) => setLockPin(e.target.value.replace(/\D/g, ""))}
+                  placeholder="Enter PIN"
+                />
+              </label>
+              {lockError && <p className="form-error" role="alert">{lockError}</p>}
+              <footer>
+                <button type="button" className="secondary-button" disabled={lockBusy} onClick={() => setLockOpen(false)}>Cancel</button>
+                <button type="submit" className="primary-button" disabled={lockBusy}>
+                  {lockBusy ? "Saving…" : conversation.is_locked ? "Remove lock" : "Lock chat"}
+                </button>
+              </footer>
+            </form>
+          </section>
+        </div>
+      )}
+      {e2eeOpen && (
+        <E2EESecurityDialog
+          peer={isGroup ? null : person}
+          onClose={() => setE2eeOpen(false)}
         />
       )}
       {blockConfirmOpen && person && (

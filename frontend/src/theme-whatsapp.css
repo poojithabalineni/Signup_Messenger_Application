@@ -1,0 +1,1805 @@
+/* ============================================================================
+   LAN Messenger — WhatsApp-Inspired Premium Design System (Dark Default & Light)
+   Loaded after styles.css to override layout, palette, bubbles, wallpaper, and
+   responsive mobile navigation without breaking any existing components or logic.
+   ============================================================================ */
+
+/* -------- Design Tokens: Dark Theme (Default) -------- */
+.messenger.dark {
+  --wa-bg: #0b141a;
+  --wa-sidebar: #111b21;
+  --wa-surface: #202c33;
+  --wa-surface-elevated: #233138;
+  --wa-hover: #2a3942;
+  --wa-active: #2a3942;
+  --wa-border: rgba(134, 150, 160, 0.16);
+  --wa-text: #e9edef;
+  --wa-text-secondary: #8696a0;
+  --wa-text-faint: #667781;
+  --wa-accent: #00a884;
+  --wa-accent-strong: #06cf9c;
+  --wa-accent-soft: rgba(0, 168, 132, 0.16);
+  --wa-accent-border: rgba(0, 168, 132, 0.38);
+  --wa-out-bubble: #005c4b;
+  --wa-out-text: #e9edef;
+  --wa-in-bubble: #202c33;
+  --wa-in-text: #e9edef;
+  --wa-tick-read: #53bdeb;
+  --wa-chip-bg: #202c33;
+  --wa-chip-active-bg: #0a332c;
+  --wa-chip-active-text: #00d9a7;
+  --wa-input-bg: #2a3942;
+  --wa-wallpaper-dot: rgba(255, 255, 255, 0.032);
+  --wa-shadow: 0 8px 28px rgba(0, 0, 0, 0.38);
+
+  --canvas: var(--wa-bg);
+  --surface: var(--wa-sidebar);
+  --surface-soft: var(--wa-surface);
+  --surface-hover: var(--wa-hover);
+  --border: var(--wa-border);
+  --text: var(--wa-text);
+  --text-muted: var(--wa-text-secondary);
+  --text-faint: var(--wa-text-faint);
+  --accent: var(--wa-accent);
+  --accent-strong: var(--wa-accent-strong);
+  --accent-soft: var(--wa-accent-soft);
+}
+
+/* -------- Design Tokens: Light Theme -------- */
+.messenger.light {
+  --wa-bg: #efeae2;
+  --wa-sidebar: #ffffff;
+  --wa-surface: #f0f2f5;
+  --wa-surface-elevated: #ffffff;
+  --wa-hover: #f5f6f6;
+  --wa-active: #f0f2f5;
+  --wa-border: rgba(11, 20, 26, 0.09);
+  --wa-text: #111b21;
+  --wa-text-secondary: #54656f;
+  --wa-text-faint: #667781;
+  --wa-accent: #008069;
+  --wa-accent-strong: #00a884;
+  --wa-accent-soft: rgba(0, 128, 105, 0.11);
+  --wa-accent-border: rgba(0, 128, 105, 0.28);
+  --wa-out-bubble: #d9fdd3;
+  --wa-out-text: #111b21;
+  --wa-in-bubble: #ffffff;
+  --wa-in-text: #111b21;
+  --wa-tick-read: #53bdeb;
+  --wa-chip-bg: #f0f2f5;
+  --wa-chip-active-bg: #d9fdd3;
+  --wa-chip-active-text: #006c56;
+  --wa-input-bg: #ffffff;
+  --wa-wallpaper-dot: rgba(11, 20, 26, 0.045);
+  --wa-shadow: 0 4px 18px rgba(11, 20, 26, 0.08);
+
+  --canvas: var(--wa-bg);
+  --surface: var(--wa-sidebar);
+  --surface-soft: var(--wa-surface);
+  --surface-hover: var(--wa-hover);
+  --border: var(--wa-border);
+  --text: var(--wa-text);
+  --text-muted: var(--wa-text-secondary);
+  --text-faint: var(--wa-text-faint);
+  --accent: var(--wa-accent);
+  --accent-strong: var(--wa-accent-strong);
+  --accent-soft: var(--wa-accent-soft);
+}
+
+/* -------- Full-Bleed Desktop 3-Panel Shell (WhatsApp Desktop Layout) -------- */
+.messenger.wa-three-panel {
+  padding: 0 !important;
+  gap: 0 !important;
+  grid-template-columns: 60px 340px minmax(0, 1fr) 0 !important;
+  background: var(--wa-bg) !important;
+  color: var(--wa-text) !important;
+}
+.messenger.wa-three-panel.has-profile {
+  grid-template-columns: 60px 340px minmax(0, 1fr) 310px !important;
+}
+
+/* Panel 1: Slim Left Navigation Rail */
+.wa-nav-rail {
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: center;
+  padding: 12px 0;
+  background: var(--wa-surface);
+  border-right: 1px solid var(--wa-border);
+  z-index: 25;
+}
+.wa-rail-group {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+.wa-rail-btn {
+  position: relative;
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--wa-text-secondary);
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+.wa-rail-btn:hover {
+  background: var(--wa-hover);
+  color: var(--wa-text);
+}
+.wa-rail-btn.active {
+  background: var(--wa-accent-soft);
+  color: var(--wa-accent-strong);
+}
+.wa-rail-logout:hover {
+  color: #f87171;
+  background: rgba(239, 68, 68, 0.12);
+}
+.wa-rail-badge {
+  position: absolute;
+  top: 2px;
+  right: 1px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: #00a884;
+  color: #111b21;
+  font-size: 9.5px;
+  font-weight: 800;
+  display: grid;
+  place-items: center;
+  line-height: 1;
+}
+.wa-rail-theme-wrap .theme-toggle {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  color: var(--wa-text-secondary);
+}
+.wa-rail-avatar-btn {
+  padding: 2px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  cursor: pointer;
+}
+.wa-rail-avatar-btn:hover {
+  box-shadow: 0 0 0 2px var(--wa-accent);
+}
+
+/* Panel 2: Compact WhatsApp-style Chats Header */
+.wa-sidebar-header {
+  min-height: 60px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 16px;
+  background: var(--wa-sidebar);
+}
+.wa-sidebar-title strong {
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--wa-text);
+}
+.wa-sidebar-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.mobile-only-theme {
+  display: none;
+}
+
+@media (max-width: 860px) {
+  .wa-nav-rail {
+    display: none !important;
+  }
+  .mobile-only-theme {
+    display: inline-flex;
+  }
+}
+
+/* -------- Sidebar / Chat List -------- */
+.messenger .sidebar {
+  background: var(--wa-sidebar) !important;
+  border: 0 !important;
+  border-right: 1px solid var(--wa-border) !important;
+  border-radius: 0 !important;
+}
+
+.messenger .sidebar-brand {
+  min-height: 60px !important;
+  padding: 0 16px !important;
+  background: var(--wa-surface) !important;
+  border-bottom: 1px solid var(--wa-border) !important;
+}
+
+.messenger .app-mark {
+  background: linear-gradient(135deg, #00a884, #008069) !important;
+  box-shadow: 0 4px 12px rgba(0, 168, 132, 0.28) !important;
+  border-radius: 50% !important;
+}
+
+.messenger .brand-copy strong {
+  font-size: 16px !important;
+  font-weight: 700 !important;
+  color: var(--wa-text) !important;
+}
+
+.messenger .brand-copy small {
+  color: var(--wa-text-secondary) !important;
+  font-size: 11px !important;
+}
+
+.messenger .profile-strip {
+  margin: 10px 12px 6px !important;
+  padding: 8px 10px !important;
+  border-radius: 12px !important;
+  background: var(--wa-surface) !important;
+  border: 1px solid var(--wa-border) !important;
+}
+
+.messenger .profile-strip-trigger {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+}
+
+.messenger .avatar {
+  border: 0 !important;
+  box-shadow: none !important;
+  background: var(--wa-accent-soft) !important;
+  color: var(--wa-accent-strong) !important;
+}
+
+.messenger .presence-dot.online {
+  background: #00a884 !important;
+  box-shadow: 0 0 0 2px var(--wa-sidebar) !important;
+}
+
+.messenger .sidebar-section-heading {
+  padding: 12px 16px 8px !important;
+  align-items: center !important;
+}
+
+.messenger .sidebar-section-heading h2 {
+  margin: 0 !important;
+  font-size: 20px !important;
+  font-weight: 700 !important;
+  color: var(--wa-text) !important;
+}
+
+.messenger .sidebar-section-heading .eyebrow {
+  display: none !important;
+}
+
+.messenger .new-chat-button {
+  width: 36px !important;
+  height: 36px !important;
+  border-radius: 50% !important;
+  border: 0 !important;
+  background: var(--wa-accent) !important;
+  color: #ffffff !important;
+  box-shadow: 0 3px 10px rgba(0, 168, 132, 0.3) !important;
+}
+.messenger .new-chat-button:hover {
+  background: var(--wa-accent-strong) !important;
+  transform: scale(1.04) !important;
+}
+
+/* Search Pill */
+.messenger .search-field {
+  min-height: 38px !important;
+  margin: 0 12px 10px !important;
+  padding: 0 14px !important;
+  border: 0 !important;
+  border-radius: 999px !important;
+  background: var(--wa-surface) !important;
+  color: var(--wa-text-secondary) !important;
+}
+.messenger .search-field:focus-within {
+  box-shadow: 0 0 0 1.5px var(--wa-accent) !important;
+  background: var(--wa-surface-elevated) !important;
+}
+.messenger .search-field input {
+  font-size: 13px !important;
+  color: var(--wa-text) !important;
+}
+
+/* Filter Pill Chips */
+.messenger .conversation-filters {
+  display: flex !important;
+  gap: 6px !important;
+  margin: 0 12px 10px !important;
+  padding: 0 !important;
+  background: transparent !important;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.messenger .conversation-filters::-webkit-scrollbar {
+  display: none;
+}
+.messenger .filter-tab {
+  flex: 0 0 auto !important;
+  padding: 6px 13px !important;
+  border-radius: 999px !important;
+  font-size: 12px !important;
+  font-weight: 500 !important;
+  color: var(--wa-text-secondary) !important;
+  background: var(--wa-chip-bg) !important;
+  border: 1px solid transparent !important;
+}
+.messenger .filter-tab:hover {
+  background: var(--wa-hover) !important;
+  color: var(--wa-text) !important;
+}
+.messenger .filter-tab.active {
+  background: var(--wa-chip-active-bg) !important;
+  color: var(--wa-chip-active-text) !important;
+  border-color: var(--wa-accent-border) !important;
+  box-shadow: none !important;
+  font-weight: 600 !important;
+}
+
+/* Conversation Rows */
+.messenger .list-label {
+  padding: 6px 16px 4px !important;
+  font-size: 10px !important;
+  letter-spacing: 0.08em !important;
+  color: var(--wa-text-faint) !important;
+}
+
+.messenger .conversation-scroll {
+  padding: 0 6px 12px !important;
+}
+
+.messenger .conversation-card {
+  min-height: 70px !important;
+  padding: 10px 10px !important;
+  border-radius: 10px !important;
+  border: 0 !important;
+  border-bottom: 1px solid transparent !important;
+  margin-bottom: 2px !important;
+}
+.messenger .conversation-card:hover {
+  background: var(--wa-hover) !important;
+}
+.messenger .conversation-card.active {
+  background: var(--wa-active) !important;
+  box-shadow: none !important;
+}
+.messenger .conversation-card .avatar {
+  width: 48px !important;
+  height: 48px !important;
+}
+.messenger .conversation-title-row strong {
+  font-size: 15px !important;
+  font-weight: 500 !important;
+  color: var(--wa-text) !important;
+}
+.messenger .conversation-title-row time {
+  font-size: 11px !important;
+  color: var(--wa-text-secondary) !important;
+}
+.messenger .conversation-preview-row small {
+  font-size: 13px !important;
+  color: var(--wa-text-secondary) !important;
+}
+.messenger .unread-count {
+  min-width: 20px !important;
+  height: 20px !important;
+  border-radius: 999px !important;
+  background: #00a884 !important;
+  color: #111b21 !important;
+  font-size: 11px !important;
+  font-weight: 700 !important;
+}
+
+.messenger .sidebar-footer {
+  background: var(--wa-surface) !important;
+  border-top: 1px solid var(--wa-border) !important;
+  padding: 8px 12px !important;
+}
+.messenger .sidebar-footer button {
+  font-size: 12px !important;
+  font-weight: 500 !important;
+  color: var(--wa-text-secondary) !important;
+  padding: 7px 10px !important;
+  border-radius: 8px !important;
+}
+.messenger .sidebar-footer button:hover {
+  color: var(--wa-accent-strong) !important;
+  background: var(--wa-accent-soft) !important;
+}
+
+/* Mobile-only bottom nav (hidden on desktop) */
+.mobile-bottom-nav {
+  display: none;
+}
+
+/* -------- Chat Panel & Clean Subtle Wallpaper (No Checkerboard!) -------- */
+.messenger .chat-panel {
+  border: 0 !important;
+  border-radius: 0 !important;
+  background-color: var(--wa-bg) !important;
+  background-image: radial-gradient(var(--wa-wallpaper-dot) 1.2px, transparent 1.2px) !important;
+  background-size: 24px 24px !important;
+}
+
+.messenger .chat-panel.wallpaper-aurora {
+  background-image:
+    radial-gradient(circle at 18% 22%, rgba(0, 168, 132, 0.14), transparent 44%),
+    radial-gradient(circle at 82% 76%, rgba(83, 189, 235, 0.10), transparent 45%) !important;
+  background-size: 100% 100% !important;
+}
+.messenger .chat-panel.wallpaper-ocean {
+  background-image: linear-gradient(160deg, rgba(6, 78, 99, 0.35), rgba(11, 20, 26, 0.92)) !important;
+  background-size: 100% 100% !important;
+}
+.messenger .chat-panel.wallpaper-sunset {
+  background-image: linear-gradient(160deg, rgba(124, 45, 18, 0.25), rgba(11, 20, 26, 0.92)) !important;
+  background-size: 100% 100% !important;
+}
+.messenger .chat-panel.wallpaper-midnight {
+  background-image: radial-gradient(circle at 50% 0%, rgba(30, 58, 138, 0.22), transparent 60%) !important;
+  background-size: 100% 100% !important;
+}
+.messenger .chat-panel.wallpaper-minimal {
+  background-image: none !important;
+}
+
+/* Chat Header */
+.messenger .chat-header {
+  min-height: 60px !important;
+  padding: 0 16px !important;
+  background: var(--wa-surface) !important;
+  border-bottom: 1px solid var(--wa-border) !important;
+}
+.messenger .chat-contact strong {
+  font-size: 15px !important;
+  font-weight: 600 !important;
+  color: var(--wa-text) !important;
+}
+.messenger .presence-text {
+  font-size: 12px !important;
+  color: var(--wa-text-secondary) !important;
+}
+.messenger .presence-text.online {
+  color: var(--wa-accent-strong) !important;
+}
+.messenger .icon-button {
+  color: var(--wa-text-secondary) !important;
+  border-radius: 50% !important;
+}
+.messenger .icon-button:hover,
+.messenger .icon-button.active {
+  background: var(--wa-hover) !important;
+  color: var(--wa-accent-strong) !important;
+}
+
+/* Pinned Banner */
+.messenger .pinned-banner {
+  background: var(--wa-surface-elevated) !important;
+  border-bottom: 1px solid var(--wa-border) !important;
+  color: var(--wa-text) !important;
+}
+.messenger .pinned-banner svg {
+  color: var(--wa-accent) !important;
+}
+
+/* Message Bubbles — Fix Flex Width Compounding & WhatsApp Desktop Proportions */
+.messenger .message-list {
+  padding: 18px clamp(14px, 4.5vw, 56px) !important;
+  gap: 8px !important;
+}
+
+.messenger .message-row {
+  width: 100% !important;
+  max-width: 100% !important;
+  display: flex !important;
+  align-items: flex-end !important;
+  gap: 8px !important;
+}
+.messenger .message-row.mine {
+  justify-content: flex-start !important; /* row-reverse puts items at the right edge */
+  flex-direction: row-reverse !important;
+}
+.messenger .message-row.theirs {
+  justify-content: flex-start !important;
+}
+
+.messenger .message {
+  width: fit-content !important;
+  min-width: 72px !important;
+  max-width: min(72%, 680px) !important;
+  padding: 8px 12px 6px !important;
+  border-radius: 10px !important;
+  border: 0 !important;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.16) !important;
+  font-size: 14.5px !important;
+  line-height: 1.48 !important;
+  overflow-wrap: break-word !important;
+  word-break: normal !important;
+  flex: 0 1 auto !important;
+}
+
+.messenger .message .sender-name {
+  font-size: 12.5px !important;
+  font-weight: 600 !important;
+  margin-bottom: 3px !important;
+}
+
+.messenger .message .reply-preview {
+  font-size: 12.5px !important;
+  line-height: 1.38 !important;
+  padding: 5px 9px !important;
+  margin-bottom: 5px !important;
+}
+
+.messenger .message.incoming {
+  background: var(--wa-in-bubble) !important;
+  color: var(--wa-in-text) !important;
+  border-top-left-radius: 3px !important;
+}
+
+.messenger .message.outgoing {
+  background: var(--wa-out-bubble) !important;
+  color: var(--wa-out-text) !important;
+  border-top-right-radius: 3px !important;
+}
+
+.messenger .message p {
+  color: inherit !important;
+  margin: 0 !important;
+  font-size: 14.5px !important;
+  line-height: 1.48 !important;
+  overflow-wrap: break-word !important;
+  word-break: normal !important;
+}
+
+.messenger .message-meta {
+  color: rgba(233, 237, 239, 0.68) !important;
+  font-size: 11px !important;
+  margin-top: 3px !important;
+  white-space: nowrap !important;
+}
+.messenger.light .message-meta {
+  color: rgba(17, 27, 33, 0.56) !important;
+}
+
+.messenger .receipt.read {
+  color: var(--wa-tick-read) !important;
+}
+
+.messenger .system-message-pill {
+  background: var(--wa-surface-elevated) !important;
+  color: var(--wa-text-secondary) !important;
+  border: 1px solid var(--wa-border) !important;
+  border-radius: 8px !important;
+  font-size: 12.5px !important;
+  padding: 6px 13px !important;
+}
+
+@media (max-width: 860px) {
+  .messenger .message {
+    max-width: 86% !important;
+    font-size: 14.5px !important;
+  }
+  .messenger .message p {
+    font-size: 14.5px !important;
+  }
+}
+
+/* Composer */
+.messenger .composer-wrap {
+  background: var(--wa-surface) !important;
+  border-top: 1px solid var(--wa-border) !important;
+  padding: 8px 14px 10px !important;
+}
+.messenger .composer-bar {
+  background: var(--wa-input-bg) !important;
+  border: 0 !important;
+  border-radius: 24px !important;
+  padding: 4px 8px !important;
+}
+.messenger .composer-bar textarea,
+.messenger .composer-bar input {
+  color: var(--wa-text) !important;
+  background: transparent !important;
+}
+.messenger .composer-bar textarea::placeholder,
+.messenger .composer-bar input::placeholder {
+  color: var(--wa-text-secondary) !important;
+}
+.messenger .send-button {
+  background: var(--wa-accent) !important;
+  color: #ffffff !important;
+  border-radius: 50% !important;
+  width: 38px !important;
+  height: 38px !important;
+}
+.messenger .send-button:hover:not(:disabled) {
+  background: var(--wa-accent-strong) !important;
+}
+
+/* Empty State */
+.messenger .welcome-panel,
+.messenger .message-empty {
+  color: var(--wa-text-secondary) !important;
+}
+.messenger .welcome-panel h2,
+.messenger .message-empty strong {
+  color: var(--wa-text) !important;
+}
+
+/* Profile Panel (Right Drawer) */
+.messenger .profile-panel {
+  background: var(--wa-sidebar) !important;
+  border: 0 !important;
+  border-left: 1px solid var(--wa-border) !important;
+  border-radius: 0 !important;
+  color: var(--wa-text) !important;
+}
+
+/* Primary Buttons across dialogs */
+.messenger .primary-button {
+  background: var(--wa-accent) !important;
+  color: #ffffff !important;
+  box-shadow: none !important;
+  border-radius: 999px !important;
+}
+.messenger .primary-button:hover:not(:disabled) {
+  background: var(--wa-accent-strong) !important;
+}
+
+/* -------- Mobile Responsive Layout (WhatsApp Mobile-Inspired) -------- */
+@media (max-width: 860px) {
+  .messenger {
+    grid-template-columns: 1fr !important;
+    height: 100dvh !important;
+  }
+
+  .messenger .sidebar {
+    position: fixed !important;
+    inset: 0 !important;
+    z-index: 20 !important;
+    width: 100% !important;
+    height: 100dvh !important;
+    border-right: 0 !important;
+    padding-bottom: 64px !important;
+    transform: translateX(0) !important;
+  }
+
+  .messenger.has-chat:not(.mobile-sidebar-open) .sidebar {
+    transform: translateX(-100%) !important;
+    pointer-events: none !important;
+  }
+
+  .messenger .chat-panel {
+    position: fixed !important;
+    inset: 0 !important;
+    z-index: 10 !important;
+    width: 100% !important;
+    height: 100dvh !important;
+  }
+
+  .messenger .chat-header {
+    padding: 0 8px !important;
+    gap: 6px !important;
+  }
+
+  .messenger .chat-header-actions {
+    gap: 2px !important;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .messenger .chat-header-actions::-webkit-scrollbar {
+    display: none;
+  }
+
+  .messenger .message {
+    max-width: 84% !important;
+  }
+
+  .messenger .sidebar-footer {
+    display: none !important;
+  }
+
+  .mobile-bottom-nav {
+    position: fixed !important;
+    left: 0 !important;
+    right: 0 !important;
+    bottom: 0 !important;
+    z-index: 30 !important;
+    height: 62px !important;
+    display: grid !important;
+    grid-template-columns: repeat(5, 1fr) !important;
+    align-items: center !important;
+    background: var(--wa-sidebar) !important;
+    border-top: 1px solid var(--wa-border) !important;
+    padding-bottom: env(safe-area-inset-bottom, 0px) !important;
+  }
+
+  .mobile-bottom-nav button {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    border: 0;
+    background: transparent;
+    color: var(--wa-text-secondary);
+    font-size: 10.5px;
+    font-weight: 500;
+    padding: 6px 2px;
+  }
+
+  .mobile-bottom-nav button.active {
+    color: var(--wa-accent-strong);
+    font-weight: 600;
+  }
+
+  .mobile-bottom-nav button.active svg {
+    background: var(--wa-accent-soft);
+    border-radius: 999px;
+    padding: 3px 12px;
+    box-sizing: content-box;
+  }
+
+  .messenger.has-chat:not(.mobile-sidebar-open) .mobile-bottom-nav {
+    display: none !important;
+  }
+}
+
+/* ============================================================================
+   Unified Auth Pages — Synchronized Dark & Light Themes
+   ============================================================================ */
+.wa-auth-page {
+  background: #0b141a;
+  color: #e9edef;
+  transition: background-color 0.2s ease, color 0.2s ease;
+}
+
+.wa-auth-theme-toggle {
+  position: fixed;
+  top: 16px;
+  right: 16px;
+  z-index: 40;
+}
+
+.wa-auth-theme-toggle .theme-toggle {
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  border: 1px solid rgba(134, 150, 160, 0.25);
+  background: #111b21;
+  color: #e9edef;
+}
+
+.wa-auth-theme-toggle .theme-toggle:hover {
+  background: #202c33;
+  color: #06cf9c;
+}
+
+.wa-auth-logo {
+  background: linear-gradient(135deg, #00a884, #008069);
+  color: #ffffff;
+  box-shadow: 0 6px 20px rgba(0, 168, 132, 0.25);
+}
+
+.wa-auth-title {
+  color: #e9edef;
+}
+
+.wa-auth-subtitle {
+  color: #8696a0;
+}
+
+.wa-auth-footer {
+  color: #667781;
+}
+
+.wa-auth-card {
+  background: #111b21;
+  border: 1px solid rgba(134, 150, 160, 0.18);
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.42);
+  transition: background-color 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.wa-auth-card input,
+.wa-auth-card select,
+.wa-auth-card textarea {
+  background-color: #202c33 !important;
+  border-color: rgba(134, 150, 160, 0.22) !important;
+  color: #e9edef !important;
+}
+
+.wa-auth-card input::placeholder,
+.wa-auth-card textarea::placeholder {
+  color: #667781 !important;
+}
+
+.wa-auth-card input:focus,
+.wa-auth-card select:focus,
+.wa-auth-card textarea:focus {
+  border-color: #00a884 !important;
+  box-shadow: 0 0 0 2px rgba(0, 168, 132, 0.2) !important;
+}
+
+.wa-auth-card label {
+  color: #d1d7db !important;
+}
+
+.wa-auth-primary,
+.wa-auth-card button[type="submit"] {
+  background: #00a884 !important;
+  background-image: none !important;
+  color: #111b21 !important;
+  box-shadow: none !important;
+  font-weight: 600 !important;
+}
+
+.wa-auth-primary:hover:not(:disabled),
+.wa-auth-card button[type="submit"]:hover:not(:disabled) {
+  background: #06cf9c !important;
+}
+
+.wa-auth-card a {
+  color: #00a884 !important;
+}
+.wa-auth-card a:hover {
+  color: #06cf9c !important;
+}
+
+/* -------- Auth Pages: Light Theme -------- */
+.wa-auth-page.light {
+  background: #f0f2f5;
+  color: #111b21;
+}
+
+.wa-auth-page.light .wa-auth-theme-toggle .theme-toggle {
+  background: #ffffff;
+  color: #111b21;
+  border-color: rgba(11, 20, 26, 0.14);
+  box-shadow: 0 2px 8px rgba(11, 20, 26, 0.08);
+}
+
+.wa-auth-page.light .wa-auth-theme-toggle .theme-toggle:hover {
+  background: #f5f6f6;
+  color: #008069;
+}
+
+.wa-auth-page.light .wa-auth-title {
+  color: #111b21;
+}
+
+.wa-auth-page.light .wa-auth-subtitle,
+.wa-auth-page.light .wa-auth-footer {
+  color: #54656f;
+}
+
+.wa-auth-page.light .wa-auth-card {
+  background: #ffffff;
+  border: 1px solid rgba(11, 20, 26, 0.1);
+  box-shadow: 0 12px 36px rgba(11, 20, 26, 0.08);
+}
+
+.wa-auth-page.light .wa-auth-card h2,
+.wa-auth-page.light .wa-auth-card h3 {
+  color: #111b21 !important;
+}
+
+.wa-auth-page.light .wa-auth-card p {
+  color: #54656f !important;
+}
+
+.wa-auth-page.light .wa-auth-card label {
+  color: #1f2c34 !important;
+}
+
+.wa-auth-page.light .wa-auth-card input,
+.wa-auth-page.light .wa-auth-card select,
+.wa-auth-page.light .wa-auth-card textarea {
+  background-color: #f8f9fa !important;
+  border-color: rgba(11, 20, 26, 0.16) !important;
+  color: #111b21 !important;
+}
+
+.wa-auth-page.light .wa-auth-card input::placeholder,
+.wa-auth-page.light .wa-auth-card textarea::placeholder {
+  color: #8696a0 !important;
+}
+
+.wa-auth-page.light .wa-auth-card input:focus,
+.wa-auth-page.light .wa-auth-card select:focus,
+.wa-auth-page.light .wa-auth-card textarea:focus {
+  background-color: #ffffff !important;
+  border-color: #008069 !important;
+  box-shadow: 0 0 0 2px rgba(0, 128, 105, 0.16) !important;
+}
+
+.wa-auth-page.light .wa-auth-primary,
+.wa-auth-page.light .wa-auth-card button[type="submit"] {
+  background: #008069 !important;
+  color: #ffffff !important;
+}
+
+.wa-auth-page.light .wa-auth-primary:hover:not(:disabled),
+.wa-auth-page.light .wa-auth-card button[type="submit"]:hover:not(:disabled) {
+  background: #00a884 !important;
+}
+
+.wa-auth-page.light .wa-auth-card a {
+  color: #008069 !important;
+}
+.wa-auth-page.light .wa-auth-card a:hover {
+  color: #00a884 !important;
+}
+
+/* Minimal Dashboard Empty State */
+.messenger .welcome-panel {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  text-align: center;
+}
+.messenger .welcome-empty-icon {
+  width: 64px;
+  height: 64px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--wa-surface);
+  color: var(--wa-accent);
+  border: 1px solid var(--wa-border);
+  margin-bottom: 6px;
+}
+.messenger .welcome-panel h2 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+  color: var(--wa-text);
+}
+.messenger .welcome-panel p {
+  margin: 0;
+  font-size: 13.5px;
+  color: var(--wa-text-secondary);
+}
+
+/* ============================================================================
+   Inline Poll Cards — Contained, Responsive, Progress Bars, Zero Overflow
+   ============================================================================ */
+.messenger .inline-poll-card {
+  width: min(340px, 70vw);
+  min-width: min(240px, 64vw);
+  max-width: 100%;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow: hidden;
+}
+
+.messenger .inline-poll-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.messenger .inline-poll-title {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: 14px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
+.messenger .inline-poll-status {
+  flex: 0 0 auto;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  background: rgba(0, 168, 132, 0.2);
+  color: #06cf9c;
+}
+.messenger .inline-poll-status.closed {
+  background: rgba(134, 150, 160, 0.22);
+  color: var(--wa-text-secondary);
+}
+
+.messenger .inline-poll-desc,
+.messenger .inline-poll-note {
+  margin: 0;
+  font-size: 12px;
+  opacity: 0.85;
+  overflow-wrap: anywhere;
+}
+
+.messenger .inline-poll-options {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+}
+
+.messenger .inline-poll-option {
+  width: 100%;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(0, 0, 0, 0.18);
+  color: inherit;
+  text-align: left;
+}
+.messenger.light .inline-poll-option {
+  border-color: rgba(11, 20, 26, 0.12);
+  background: rgba(11, 20, 26, 0.04);
+}
+.messenger .inline-poll-option.selected {
+  border-color: #00a884;
+  background: rgba(0, 168, 132, 0.18);
+}
+
+.messenger .inline-poll-option-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  font-size: 13px;
+}
+
+.messenger .inline-poll-option-label {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-weight: 500;
+}
+
+.messenger .inline-poll-option-stats {
+  flex: 0 0 auto;
+  font-size: 11.5px;
+  font-weight: 600;
+  opacity: 0.9;
+  white-space: nowrap;
+}
+
+.messenger .inline-poll-bar-track {
+  width: 100%;
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  overflow: hidden;
+}
+.messenger.light .inline-poll-bar-track {
+  background: rgba(11, 20, 26, 0.12);
+}
+
+.messenger .inline-poll-bar-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: #00a884;
+  transition: width 0.25s ease;
+}
+
+.messenger .inline-poll-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+.messenger .inline-poll-close-btn {
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: transparent;
+  color: inherit;
+  font-size: 11px;
+  font-weight: 600;
+}
+.messenger .inline-poll-close-btn:hover {
+  border-color: #ef4444;
+  color: #fca5a5;
+}
+
+.messenger .inline-poll-result {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: #06cf9c;
+  font-size: 11.5px;
+}
+
+/* ============================================================================
+   Contained Voice Message Bubble & Responsive Waveform
+   ============================================================================ */
+.messenger .voice-player {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: min(320px, 68vw);
+  min-width: min(240px, 64vw);
+  max-width: 100%;
+  padding: 4px 2px 2px;
+  box-sizing: border-box;
+}
+
+.messenger .voice-play-btn {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  flex: 0 0 36px;
+  background: rgba(255, 255, 255, 0.16);
+  color: inherit;
+}
+
+.messenger.light .voice-player.incoming .voice-play-btn {
+  background: rgba(0, 128, 105, 0.12);
+  color: #008069;
+}
+
+.messenger .voice-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  overflow: hidden;
+}
+
+.messenger .voice-waveform {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 22px;
+  width: 100%;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.messenger .voice-bar {
+  flex: 1 1 0;
+  min-width: 1.5px;
+  max-width: 4px;
+  border-radius: 999px;
+  background: currentColor;
+  opacity: 0.34;
+}
+
+.messenger .voice-bar.active {
+  opacity: 0.96;
+}
+
+.messenger .voice-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  width: 100%;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.messenger .voice-duration {
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+
+.messenger .voice-speed-btn {
+  flex: 0 0 auto;
+  border: 1px solid rgba(255, 255, 255, 0.32);
+  background: rgba(0, 0, 0, 0.18);
+  color: inherit;
+  border-radius: 999px;
+  padding: 2px 7px;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.2;
+}
+.messenger.light .voice-speed-btn {
+  border-color: rgba(11, 20, 26, 0.2);
+  background: rgba(11, 20, 26, 0.06);
+}
+
+/* ============================================================================
+   Contained Current & Live Location Cards
+   ============================================================================ */
+.messenger .location-card {
+  width: min(320px, 68vw);
+  min-width: min(230px, 64vw);
+  max-width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  box-sizing: border-box;
+  overflow: hidden;
+}
+
+.messenger .location-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.messenger .location-card-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13.5px;
+  font-weight: 600;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.messenger .location-live-badge {
+  flex: 0 0 auto;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.22);
+  color: #cbd5e1;
+}
+.messenger .location-live-badge.active {
+  background: rgba(16, 185, 129, 0.2);
+  color: #34d399;
+}
+
+.messenger .location-map-wrap {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: #0f172a;
+}
+
+.messenger .location-map-frame {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  display: block;
+}
+
+.messenger .location-card-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  min-width: 0;
+}
+
+.messenger .location-card-footer small {
+  opacity: 0.78;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.messenger .location-open-link {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  white-space: nowrap;
+}
+
+/* ============================================================================
+   Attachment Access Sharing Policy Presets
+   ============================================================================ */
+.policy-preset-popover {
+  flex-direction: column;
+  align-items: stretch !important;
+  gap: 8px !important;
+  padding: 10px 12px !important;
+}
+.policy-preset-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.policy-preset-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 6px;
+}
+.policy-preset-btn {
+  padding: 7px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--wa-border, rgba(134, 150, 160, 0.25));
+  background: rgba(255, 255, 255, 0.04);
+  color: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  text-align: left;
+}
+.policy-preset-btn.active {
+  border-color: #00a884;
+  background: rgba(0, 168, 132, 0.18);
+  color: #06cf9c;
+  font-weight: 600;
+}
+.policy-custom-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 12px;
+  padding-top: 2px;
+}
+.policy-custom-checks label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.policy-note {
+  font-size: 11px;
+  opacity: 0.72;
+  line-height: 1.35;
+}
+
+/* ============================================================================
+   Dedicated Responsive Breakpoints
+   Mobile: 320px–767px | Tablet: 768px–1023px | Desktop: 1024px+
+   ============================================================================ */
+html, body, #root, .messenger {
+  overflow-x: hidden;
+  max-width: 100vw;
+}
+
+@media (min-width: 768px) and (max-width: 1023px) {
+  .messenger.wa-three-panel {
+    grid-template-columns: 56px 290px minmax(0, 1fr) 0 !important;
+  }
+  .messenger.wa-three-panel.has-profile {
+    grid-template-columns: 56px 290px minmax(0, 1fr) 260px !important;
+  }
+  .messenger .message {
+    max-width: min(80%, 520px) !important;
+  }
+}
+
+@media (max-width: 767px) {
+  .messenger,
+  .messenger.wa-three-panel,
+  .messenger.wa-three-panel.has-profile {
+    display: flex !important;
+    flex-direction: column !important;
+    width: 100vw !important;
+    max-width: 100vw !important;
+    height: 100dvh !important;
+    max-height: 100dvh !important;
+    min-height: 0 !important;
+    overflow: hidden !important;
+    position: relative;
+  }
+
+  /* Hide desktop slim rail on mobile — use mobile bottom nav instead */
+  .messenger .wa-nav-rail {
+    display: none !important;
+  }
+
+  .messenger .sidebar {
+    width: 100% !important;
+    max-width: 100vw !important;
+    height: 100dvh !important;
+    border-right: 0 !important;
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+
+  .messenger .sidebar.open {
+    position: fixed !important;
+    inset: 0 !important;
+    z-index: 40 !important;
+    display: flex !important;
+    flex-direction: column !important;
+  }
+
+  .messenger .mobile-bottom-nav {
+    display: flex !important;
+    align-items: center;
+    justify-content: space-around;
+    flex-shrink: 0;
+    padding: 6px 4px calc(6px + env(safe-area-inset-bottom, 0px)) !important;
+    border-top: 1px solid var(--wa-border, rgba(134, 150, 160, 0.2));
+    background: var(--wa-surface, #111b21);
+  }
+
+  .messenger .chat-panel {
+    width: 100% !important;
+    max-width: 100vw !important;
+    height: 100dvh !important;
+    min-width: 0 !important;
+    min-height: 0 !important;
+    display: flex !important;
+    flex-direction: column !important;
+    overflow: hidden !important;
+  }
+
+  .messenger .chat-header {
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    min-height: 54px !important;
+    padding: env(safe-area-inset-top, 0px) 6px 0 !important;
+    gap: 6px !important;
+    flex-shrink: 0;
+  }
+
+  .messenger .chat-contact,
+  .messenger .chat-contact-title-row,
+  .messenger .chat-contact strong,
+  .messenger .chat-contact span {
+    min-width: 0 !important;
+    overflow: hidden !important;
+    text-overflow: ellipsis !important;
+    white-space: nowrap !important;
+  }
+
+  .messenger .chat-contact {
+    flex: 1 1 auto !important;
+  }
+
+  .messenger .chat-header-actions {
+    gap: 2px !important;
+    flex-shrink: 0 !important;
+    overflow: visible !important;
+  }
+
+  .messenger .chat-header-actions .icon-button,
+  .messenger .mobile-back.icon-button {
+    display: inline-flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    width: 34px !important;
+    height: 34px !important;
+    min-width: 34px !important;
+    padding: 0 !important;
+  }
+
+  .messenger .message-list {
+    flex: 1 1 auto !important;
+    min-height: 0 !important;
+    width: 100% !important;
+    max-width: 100vw !important;
+    padding: 10px 8px 14px !important;
+    overflow-y: auto !important;
+    overflow-x: hidden !important;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .messenger .message-row {
+    width: 100% !important;
+    max-width: 100% !important;
+    min-width: 0 !important;
+  }
+
+  .messenger .message {
+    max-width: 88% !important;
+    min-width: 0 !important;
+    overflow: hidden !important;
+    overflow-wrap: anywhere !important;
+    word-break: break-word !important;
+    box-sizing: border-box !important;
+  }
+
+  .messenger .image-attachment,
+  .messenger .media-attachment,
+  .messenger .file-attachment,
+  .messenger .pdf-attachment {
+    max-width: 100% !important;
+    min-width: 0 !important;
+    box-sizing: border-box !important;
+  }
+
+  .messenger .voice-player,
+  .messenger .location-card,
+  .messenger .inline-poll-card {
+    width: min(272px, calc(100vw - 84px)) !important;
+    max-width: 100% !important;
+    min-width: 0 !important;
+  }
+
+  .messenger .composer-wrap {
+    position: sticky;
+    bottom: 0;
+    flex-shrink: 0;
+    width: 100% !important;
+    max-width: 100vw !important;
+    box-sizing: border-box !important;
+    padding: 6px 6px calc(6px + env(safe-area-inset-bottom, 0px)) !important;
+    z-index: 20;
+  }
+
+  .messenger .composer {
+    gap: 4px !important;
+    min-width: 0 !important;
+    align-items: flex-end !important;
+  }
+
+  /* Prevent iOS Safari automatic zoom on focused inputs (requires >= 16px) without disabling pinch-zoom */
+  .messenger .search-field input,
+  .messenger .message-search input,
+  .messenger .message-date-filter,
+  .search-field input,
+  .group-modal input,
+  .group-modal textarea,
+  .group-modal select,
+  .messenger .composer textarea,
+  .messenger .composer input[type="text"] {
+    font-size: 16px !important;
+  }
+
+  .messenger .composer textarea,
+  .messenger .composer input[type="text"] {
+    min-width: 0 !important;
+    flex: 1 1 auto !important;
+    max-height: 120px !important;
+  }
+
+  .messenger .composer .composer-tool,
+  .messenger .composer .send-button {
+    width: 34px !important;
+    height: 34px !important;
+    min-width: 34px !important;
+    flex-shrink: 0;
+  }
+
+  .group-modal,
+  .file-preview-modal,
+  .pinned-modal {
+    width: calc(100vw - 16px) !important;
+    max-width: calc(100vw - 16px) !important;
+    max-height: calc(100dvh - 24px) !important;
+    overflow-y: auto !important;
+    padding: 14px !important;
+  }
+
+  .message-menu {
+    max-width: calc(100vw - 24px) !important;
+  }
+
+  .profile-panel.open {
+    width: 100vw !important;
+    max-width: 100vw !important;
+    z-index: 60 !important;
+  }
+
+  .conversation-copy,
+  .conversation-title-row,
+  .conversation-preview-row {
+    min-width: 0 !important;
+    overflow: hidden !important;
+  }
+}
+
+@media (max-width: 360px) {
+  .messenger .chat-header-actions .icon-button {
+    width: 30px !important;
+    height: 30px !important;
+    min-width: 30px !important;
+  }
+  .messenger .message {
+    max-width: 92% !important;
+  }
+}
+
+/* ============================================================================
+   Clean WhatsApp-Inspired Composer (+ menu, input pill, combined picker)
+   ============================================================================ */
+.wa-clean-composer {
+  display: flex !important;
+  align-items: flex-end !important;
+  gap: 8px !important;
+  width: 100% !important;
+  min-width: 0 !important;
+  background: transparent !important;
+  border: 0 !important;
+  padding: 2px 0 !important;
+}
+
+.wa-plus-btn,
+.wa-cam-btn {
+  width: 38px !important;
+  height: 38px !important;
+  min-width: 38px !important;
+  border-radius: 50% !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  background: var(--wa-surface, #202c33) !important;
+  color: var(--wa-text, #e9edef) !important;
+  border: 1px solid var(--wa-border, rgba(134, 150, 160, 0.22)) !important;
+}
+
+.wa-input-pill {
+  flex: 1 1 auto !important;
+  min-width: 0 !important;
+  display: flex !important;
+  align-items: flex-end !important;
+  gap: 6px !important;
+  padding: 4px 10px 4px 6px !important;
+  border-radius: 22px !important;
+  background: var(--wa-surface, #202c33) !important;
+  border: 1px solid var(--wa-border, rgba(134, 150, 160, 0.22)) !important;
+}
+
+.wa-input-pill textarea {
+  flex: 1 1 auto !important;
+  min-width: 0 !important;
+  background: transparent !important;
+  border: 0 !important;
+  outline: none !important;
+  resize: none !important;
+  padding: 6px 2px !important;
+  margin: 0 !important;
+  line-height: 1.38 !important;
+  max-height: 120px !important;
+  box-shadow: none !important;
+}
+
+.wa-emoji-btn {
+  width: 32px !important;
+  height: 32px !important;
+  min-width: 32px !important;
+  background: transparent !important;
+  border: 0 !important;
+  padding: 0 !important;
+  flex-shrink: 0 !important;
+  opacity: 0.85;
+}
+
+.wa-action-circle {
+  width: 40px !important;
+  height: 40px !important;
+  min-width: 40px !important;
+  border-radius: 50% !important;
+  padding: 0 !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  flex-shrink: 0 !important;
+  background: #00a884 !important;
+  color: #111b21 !important;
+}
+
+.wa-attach-sheet {
+  position: absolute;
+  bottom: 50px;
+  left: 0;
+  z-index: 80;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(84px, 1fr));
+  gap: 10px;
+  padding: 14px;
+  border-radius: 16px;
+  background: var(--wa-surface, #202c33);
+  border: 1px solid var(--wa-border, rgba(134, 150, 160, 0.24));
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.45);
+}
+
+.wa-attach-sheet button {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 4px;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  color: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.wa-attach-sheet button:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.wa-attach-sheet button:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.wa-attach-icon {
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  color: #fff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.wa-combined-picker {
+  position: absolute;
+  bottom: 66px;
+  left: 10px;
+  right: 10px;
+  max-width: 390px;
+  z-index: 75;
+  background: var(--wa-surface, #202c33);
+  border: 1px solid var(--wa-border, rgba(134, 150, 160, 0.24));
+  border-radius: 16px;
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.48);
+  overflow: hidden;
+}
+
+.wa-combined-picker-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--wa-border, rgba(134, 150, 160, 0.18));
+}
+
+.wa-combined-picker .emoji-picker,
+.wa-combined-picker [role="dialog"] {
+  position: static !important;
+  width: 100% !important;
+  max-width: 100% !important;
+  border: 0 !important;
+  box-shadow: none !important;
+  border-radius: 0 !important;
+}
+
+@media (max-width: 767px) {
+  .wa-attach-sheet {
+    position: fixed;
+    left: 8px;
+    right: 8px;
+    bottom: calc(64px + env(safe-area-inset-bottom, 0px));
+    grid-template-columns: repeat(3, 1fr);
+  }
+  .wa-combined-picker {
+    position: fixed;
+    left: 8px;
+    right: 8px;
+    bottom: calc(64px + env(safe-area-inset-bottom, 0px));
+    max-width: none;
+  }
+}

@@ -15,7 +15,7 @@ from app.config import settings
 from app.database import AsyncSessionLocal, close_db, connect_db
 from app.exceptions import configure_logging, register_exception_handlers, request_id_var
 from app.models import Conversation, Message, User, WebSocketTicket
-from app.routers import attachments, auth, blocks, contacts, conversations, groups, health, messages, notifications, scheduled_messages, users
+from app.routers import ai, attachments, auth, blocks, calls, contacts, conversations, decisions, e2ee, google_auth, groups, health, inbox, invites, locations, messages, notifications, safety, scheduled_messages, search, statuses, storage, tasks, timeline, users, vault, workspaces
 from app.routers.attachments import message_attachments_router
 from app.routers.messages import create_message
 from app.security import decode_access_token
@@ -87,7 +87,78 @@ app.include_router(contacts.router)
 app.include_router(notifications.router)
 app.include_router(scheduled_messages.router)
 app.include_router(blocks.router)
+app.include_router(workspaces.router)
+app.include_router(decisions.router)
+app.include_router(vault.router)
+app.include_router(inbox.router)
+app.include_router(timeline.router)
+app.include_router(ai.router)
+app.include_router(tasks.router)
+app.include_router(safety.router)
+app.include_router(locations.router)
+app.include_router(calls.router)
+app.include_router(storage.router)
+app.include_router(search.router)
+app.include_router(e2ee.router)
+app.include_router(statuses.router)
+app.include_router(invites.router)
+app.include_router(google_auth.router)
 app.include_router(health.router)
+
+
+@app.websocket("/ws/user")
+async def user_global_socket(
+    websocket: WebSocket,
+    token: Optional[str] = None,
+):
+    """Global authenticated per-user WebSocket for incoming calls, signaling, and missed-call notices across all routes."""
+    if not token:
+        await websocket.close(code=4401)
+        return
+    try:
+        user_id = parse_uuid(decode_access_token(token), "user_id")
+    except (JWTError, HTTPException, TypeError):
+        await websocket.close(code=4401)
+        return
+
+    room_key = f"user:{user_id}"
+    socket_id = f"global:{user_id}:{id(websocket)}"
+    await manager.connect(room_key, socket_id, user_id, websocket)
+    try:
+        while True:
+            try:
+                event = await websocket.receive_json()
+            except (json.JSONDecodeError, ValueError):
+                continue
+            if not isinstance(event, dict):
+                continue
+            event_name = event.get("event")
+            data = event.get("data", {}) if isinstance(event.get("data"), dict) else {}
+
+            if event_name == "ping":
+                await websocket.send_json({"event": "pong", "data": {"ts": datetime.now(timezone.utc).isoformat()}})
+            elif event_name in ("call.offer", "call.answer", "call.ice", "call.ringing"):
+                target_id = data.get("to_user_id")
+                conv_id = data.get("conversation_id")
+                signal_payload = {"event": event_name, "data": {**data, "from_user_id": user_id}}
+                if target_id:
+                    await manager.send_to_user_global(str(target_id), signal_payload)
+                elif conv_id:
+                    try:
+                        cid = parse_uuid(conv_id, "conversation_id")
+                        async with AsyncSessionLocal() as db:
+                            conv = (await db.execute(select(Conversation).where(Conversation.id == cid))).scalar_one_or_none()
+                            targets = [str(p) for p in (conv.participants or []) if str(p) != user_id] if conv else []
+                        for tid in targets:
+                            await manager.send_to_user_global(tid, signal_payload)
+                    except HTTPException:
+                        pass
+    except (WebSocketDisconnect, WebSocketException):
+        pass
+    except (OSError, RuntimeError):
+        logger.warning("Global user WebSocket closed unexpectedly for user %s", user_id)
+    finally:
+        manager.disconnect(room_key, socket_id)
 
 
 @app.websocket("/ws/chat/{conversation_id}")
@@ -294,6 +365,16 @@ async def chat_socket(
                     {"event": event_name, "data": {"conversation_id": conversation_id, "user_id": user_id}},
                     skip_user_id=user_id,
                 )
+            elif event_name in ("call.offer", "call.answer", "call.ice", "call.ringing"):
+                signal_payload = {
+                    "event": event_name,
+                    "data": {**data, "conversation_id": conversation_id, "from_user_id": user_id},
+                }
+                async with AsyncSessionLocal() as db:
+                    conv = (await db.execute(select(Conversation).where(Conversation.id == conv_id))).scalar_one_or_none()
+                    targets = [str(p) for p in (conv.participants or []) if str(p) != user_id] if conv else []
+                for target_id in targets:
+                    await manager.send_to_user_global(target_id, signal_payload)
             elif event_name == "message.read":
                 message_id = data.get("message_id")
                 try:
@@ -321,8 +402,7 @@ async def chat_socket(
                         )
                         continue
                     reader = (await db.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
-                    if reader and not getattr(reader, "read_receipts_enabled", True):
-                        continue
+                    send_receipt_event = bool(getattr(reader, "read_receipts_enabled", True)) if reader else True
                     read_by = list(message.read_by or [])
                     if user_id in read_by:
                         continue
@@ -339,18 +419,19 @@ async def chat_socket(
                     d_ts[user_id] = read_iso
                     message.delivered_timestamps = d_ts
                     await db.commit()
-                    await manager.broadcast(
-                        conversation_id,
-                        {
-                            "event": "message.read",
-                            "data": {
-                                "message_id": message_id,
-                                "user_id": user_id,
-                                "conversation_id": conversation_id,
-                                "read_at": read_at,
+                    if send_receipt_event:
+                        await manager.broadcast(
+                            conversation_id,
+                            {
+                                "event": "message.read",
+                                "data": {
+                                    "message_id": message_id,
+                                    "user_id": user_id,
+                                    "conversation_id": conversation_id,
+                                    "read_at": read_at,
+                                },
                             },
-                        },
-                    )
+                        )
             else:
                 await websocket.send_json(
                     {"event": "error", "data": {"code": "UNKNOWN_EVENT", "message": "Unsupported event"}}

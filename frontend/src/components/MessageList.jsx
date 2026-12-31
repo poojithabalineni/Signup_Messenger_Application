@@ -13,7 +13,7 @@ function istDateKey(value) {
   return `${part("year")}-${part("month")}-${part("day")}`;
 }
 
-export default function MessageList({ messages, loading, query, dateQuery, user, isGroup, participants, onReply, onEdit, onDelete, onCopy, onReact, onRead, onForward, onPin, onSave }) {
+export default function MessageList({ messages, loading, query, dateQuery, user, isGroup, participants, onReply, onEdit, onDelete, onCopy, onReact, onRead, onForward, onPin, onSave, onRevokeAttachment, onVotePoll, onClosePoll, onStopLiveLocation }) {
   const bottomRef = useRef(null);
   const visibleMessages = messages.filter((message) => {
     const matchesText = !query || `${message.content || ""} ${message.attachment?.original_filename || ""}`.toLowerCase().includes(query.toLowerCase());
@@ -54,6 +54,10 @@ export default function MessageList({ messages, loading, query, dateQuery, user,
           onForward={onForward}
           onPin={onPin}
           onSave={onSave}
+          onRevokeAttachment={onRevokeAttachment}
+          onVotePoll={onVotePoll}
+          onClosePoll={onClosePoll}
+          onStopLiveLocation={onStopLiveLocation}
         />
       ))}
       <div ref={bottomRef} />

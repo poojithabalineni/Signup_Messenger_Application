@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="Ocnora Connect">
+  <rect width="128" height="128" rx="30" fill="#111b21"/>
+  <rect x="6" y="6" width="116" height="116" rx="25" fill="none" stroke="#00a884" stroke-width="3" stroke-opacity="0.35"/>
+  <circle cx="64" cy="60" r="32" fill="none" stroke="#00a884" stroke-width="11"/>
+  <path d="M40 84 L32 104 L54 92" fill="#00a884"/>
+  <circle cx="52" cy="60" r="4.5" fill="#e9edef"/>
+  <circle cx="64" cy="60" r="4.5" fill="#e9edef"/>
+  <circle cx="76" cy="60" r="4.5" fill="#e9edef"/>
+</svg>

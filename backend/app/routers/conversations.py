@@ -1,13 +1,15 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.database import get_db
-from app.models import Attachment, Conversation, ConversationPreference, Message, User
+from app.models import Attachment, Conversation, ConversationPreference, Message, User, UserReport
 from app.routers.blocks import get_block_status
-from app.schemas import ConversationCreate, ConversationPreferenceUpdate, DisappearingMessagesUpdate
-from app.security import get_current_user
+from app.schemas import ConversationCreate, ConversationPreferenceUpdate, DisappearingMessagesUpdate, SharedThemeUpdate
+from pydantic import BaseModel, Field
+from app.security import get_current_user, hash_password, verify_password
 from app.utils import parse_uuid, public_user_for_viewer
 from app.websocket_manager import manager
 
@@ -63,6 +65,7 @@ async def conversation_response(db: AsyncSession, conversation: Conversation, cu
             latest = msg
         if (
             msg.sender_id != current_user_id
+            and msg.message_type != "system"
             and not deleted_for_everyone
             and not deleted_for_me
             and current_user_id not in [str(x) for x in (msg.read_by or [])]
@@ -108,13 +111,37 @@ async def conversation_response(db: AsyncSession, conversation: Conversation, cu
             )
         )
     ).scalar_one_or_none()
+    default_perms = {
+        "allow_forward": True,
+        "allow_save": True,
+        "allow_download": True,
+        **(pref.default_message_permissions if (pref and pref.default_message_permissions) else {}),
+    }
     preferences = {
         "wallpaper": pref.wallpaper if pref else "default",
         "background_color": pref.background_color if pref else None,
         "bubble_style": pref.bubble_style if pref else "rounded",
         "font_size": pref.font_size if pref else "medium",
         "notifications_enabled": bool(pref.notifications_enabled) if pref else True,
+        "default_message_permissions": default_perms,
     }
+
+    now_utc = datetime.now(timezone.utc)
+    muted_until = pref.muted_until if pref else None
+    is_muted = False
+    if muted_until:
+        mu = muted_until if muted_until.tzinfo else muted_until.replace(tzinfo=timezone.utc)
+        is_muted = mu > now_utc
+    elif pref and pref.notifications_enabled is False:
+        is_muted = True
+
+    is_locked = bool(pref and pref.is_locked)
+    if is_locked and latest_message:
+        latest_message = {
+            **latest_message,
+            "content": "Locked chat",
+            "attachment": None,
+        }
 
     return {
         "id": conversation.id,
@@ -129,12 +156,25 @@ async def conversation_response(db: AsyncSession, conversation: Conversation, cu
         "last_message_at": latest_message["created_at"] if latest_message else None,
         "unread_count": unread_count,
         "is_archived": current_user_id in [str(item) for item in (conversation.archived_by or [])],
+        "is_locked": is_locked,
+        "is_favourite": bool(pref and pref.is_favourite),
+        "is_muted": is_muted,
+        "muted_until": muted_until,
         "is_blocked_by_me": is_blocked_by_me,
         "has_blocked_me": has_blocked_me,
         "disappearing_messages_enabled": bool(conversation.disappearing_duration_seconds and conversation.disappearing_duration_seconds > 0),
         "disappearing_duration_seconds": conversation.disappearing_duration_seconds,
         "disappearing_updated_by": conversation.disappearing_updated_by,
         "disappearing_updated_at": conversation.disappearing_updated_at,
+        "shared_theme": conversation.shared_theme or {
+            "wallpaper": "default",
+            "background_color": None,
+            "font_family": "default",
+            "bubble_style": "rounded",
+            "accent_color": None,
+        },
+        "shared_theme_updated_by": conversation.shared_theme_updated_by,
+        "shared_theme_updated_at": conversation.shared_theme_updated_at,
         "preferences": preferences,
         "created_at": conversation.created_at,
         "updated_at": conversation.updated_at,
@@ -393,6 +433,12 @@ async def update_disappearing_messages(
 
 
 def _serialize_preferences(pref: ConversationPreference | None, conversation_id: str) -> dict:
+    default_perms = {
+        "allow_forward": True,
+        "allow_save": True,
+        "allow_download": True,
+        **(pref.default_message_permissions if (pref and pref.default_message_permissions) else {}),
+    }
     return {
         "conversation_id": conversation_id,
         "wallpaper": pref.wallpaper if pref else "default",
@@ -400,6 +446,7 @@ def _serialize_preferences(pref: ConversationPreference | None, conversation_id:
         "bubble_style": pref.bubble_style if pref else "rounded",
         "font_size": pref.font_size if pref else "medium",
         "notifications_enabled": bool(pref.notifications_enabled) if pref else True,
+        "default_message_permissions": default_perms,
     }
 
 
@@ -457,8 +504,271 @@ async def update_conversation_preferences(
         pref.font_size = changes["font_size"]
     if "notifications_enabled" in changes and changes["notifications_enabled"] is not None:
         pref.notifications_enabled = bool(changes["notifications_enabled"])
+    if "default_message_permissions" in changes and changes["default_message_permissions"] is not None:
+        raw = changes["default_message_permissions"]
+        pref.default_message_permissions = {
+            "allow_forward": bool(raw.get("allow_forward", True)),
+            "allow_save": bool(raw.get("allow_save", True)),
+            "allow_download": bool(raw.get("allow_download", True)),
+        }
     pref.updated_at = now
 
     await db.commit()
     await db.refresh(pref)
     return _serialize_preferences(pref, conversation.id)
+
+
+@router.get("/{conversation_id}/shared-theme", summary="Get shared conversation theme")
+async def get_shared_theme(
+    conversation_id: str,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    conversation = await is_member(db, conversation_id, user)
+    return {
+        "conversation_id": conversation.id,
+        "shared_theme": conversation.shared_theme or {
+            "wallpaper": "default",
+            "background_color": None,
+            "font_family": "default",
+            "bubble_style": "rounded",
+            "accent_color": None,
+        },
+        "updated_by": conversation.shared_theme_updated_by,
+        "updated_at": conversation.shared_theme_updated_at,
+    }
+
+
+@router.put("/{conversation_id}/shared-theme", summary="Update shared conversation theme for all participants")
+async def update_shared_theme(
+    conversation_id: str,
+    payload: SharedThemeUpdate,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    conversation = await is_member(db, conversation_id, user)
+    now = datetime.now(timezone.utc)
+    current = dict(conversation.shared_theme or {
+        "wallpaper": "default",
+        "background_color": None,
+        "font_family": "default",
+        "bubble_style": "rounded",
+        "accent_color": None,
+    })
+    changes = payload.model_dump(exclude_unset=True)
+    for key, val in changes.items():
+        if key in ("background_color", "accent_color"):
+            current[key] = (val or "").strip() or None
+        elif val is not None:
+            current[key] = val.strip()
+    conversation.shared_theme = current
+    conversation.shared_theme_updated_by = user.id
+    conversation.shared_theme_updated_at = now
+    conversation.updated_at = now
+    await db.commit()
+    result = {
+        "conversation_id": conversation.id,
+        "shared_theme": current,
+        "updated_by": user.id,
+        "updated_at": now,
+    }
+    await manager.broadcast(
+        conversation.id,
+        {"event": "conversation.theme_updated", "data": result},
+    )
+    return result
+
+
+class ChatLockRequest(BaseModel):
+    pin: str = Field(min_length=4, max_length=8, pattern=r"^\d{4,8}$")
+
+
+class ChatUnlockRequest(BaseModel):
+    pin: str = Field(min_length=4, max_length=8, pattern=r"^\d{4,8}$")
+    remove_lock: bool = False
+
+
+@router.post("/{conversation_id}/lock", summary="Lock a conversation for the current user with a hashed PIN")
+async def lock_conversation(
+    conversation_id: str,
+    payload: ChatLockRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    conversation = await is_member(db, conversation_id, user)
+    pref = (
+        await db.execute(
+            select(ConversationPreference).where(
+                ConversationPreference.user_id == user.id,
+                ConversationPreference.conversation_id == conversation.id,
+            )
+        )
+    ).scalar_one_or_none()
+    now = datetime.now(timezone.utc)
+    if not pref:
+        pref = ConversationPreference(
+            user_id=user.id,
+            conversation_id=conversation.id,
+            updated_at=now,
+        )
+        db.add(pref)
+    pref.is_locked = True
+    pref.lock_pin_hash = hash_password(payload.pin)
+    pref.updated_at = now
+    await db.commit()
+    return {"conversation_id": conversation.id, "is_locked": True}
+
+
+@router.post("/{conversation_id}/unlock", summary="Verify PIN to unlock a locked conversation")
+async def unlock_conversation(
+    conversation_id: str,
+    payload: ChatUnlockRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    conversation = await is_member(db, conversation_id, user)
+    pref = (
+        await db.execute(
+            select(ConversationPreference).where(
+                ConversationPreference.user_id == user.id,
+                ConversationPreference.conversation_id == conversation.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if not pref or not pref.is_locked or not pref.lock_pin_hash:
+        return {"conversation_id": conversation.id, "unlocked": True, "is_locked": False}
+    if not verify_password(payload.pin, pref.lock_pin_hash):
+        raise HTTPException(
+            status_code=403,
+            detail={"code": "INVALID_LOCK_PIN", "message": "Incorrect chat lock PIN."},
+        )
+    if payload.remove_lock:
+        pref.is_locked = False
+        pref.lock_pin_hash = None
+        pref.updated_at = datetime.now(timezone.utc)
+        await db.commit()
+    return {"conversation_id": conversation.id, "unlocked": True, "is_locked": bool(pref.is_locked)}
+
+
+class MuteRequest(BaseModel):
+    muted: bool = True
+    duration_hours: Optional[int] = Field(default=None, ge=0, le=8760)
+
+
+class FavouriteRequest(BaseModel):
+    is_favourite: bool
+
+
+class ReportRequest(BaseModel):
+    reason: str = Field(min_length=2, max_length=60)
+    details: Optional[str] = Field(default=None, max_length=500)
+
+
+async def _get_or_create_pref(db: AsyncSession, user_id: str, conversation_id: str) -> ConversationPreference:
+    pref = (
+        await db.execute(
+            select(ConversationPreference).where(
+                ConversationPreference.user_id == user_id,
+                ConversationPreference.conversation_id == conversation_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if not pref:
+        pref = ConversationPreference(
+            user_id=user_id,
+            conversation_id=conversation_id,
+            updated_at=datetime.now(timezone.utc),
+        )
+        db.add(pref)
+    return pref
+
+
+@router.put("/{conversation_id}/mute", summary="Mute or unmute notifications for a conversation")
+async def mute_conversation(
+    conversation_id: str,
+    payload: MuteRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    conversation = await is_member(db, conversation_id, user)
+    pref = await _get_or_create_pref(db, user.id, conversation.id)
+    now = datetime.now(timezone.utc)
+    if not payload.muted or payload.duration_hours == 0:
+        pref.notifications_enabled = True
+        pref.muted_until = None
+    elif payload.duration_hours:
+        pref.notifications_enabled = False
+        pref.muted_until = now + timedelta(hours=payload.duration_hours)
+    else:
+        pref.notifications_enabled = False
+        pref.muted_until = now + timedelta(days=3650)
+    pref.updated_at = now
+    await db.commit()
+    return {
+        "conversation_id": conversation.id,
+        "is_muted": not pref.notifications_enabled,
+        "muted_until": pref.muted_until,
+    }
+
+
+@router.put("/{conversation_id}/favourite", summary="Add or remove a conversation from favourites")
+async def favourite_conversation(
+    conversation_id: str,
+    payload: FavouriteRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    conversation = await is_member(db, conversation_id, user)
+    pref = await _get_or_create_pref(db, user.id, conversation.id)
+    pref.is_favourite = payload.is_favourite
+    pref.updated_at = datetime.now(timezone.utc)
+    await db.commit()
+    return {"conversation_id": conversation.id, "is_favourite": pref.is_favourite}
+
+
+@router.post("/{conversation_id}/clear", summary="Clear conversation messages for the current user only")
+async def clear_conversation(
+    conversation_id: str,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    conversation = await is_member(db, conversation_id, user)
+    now = datetime.now(timezone.utc)
+    msgs = (
+        await db.execute(select(Message).where(Message.conversation_id == conversation.id))
+    ).scalars().all()
+    cleared_count = 0
+    for msg in msgs:
+        hidden = set(str(x) for x in (msg.deleted_for_user_ids or []))
+        if user.id not in hidden:
+            hidden.add(user.id)
+            msg.deleted_for_user_ids = list(hidden)
+            cleared_count += 1
+    pref = await _get_or_create_pref(db, user.id, conversation.id)
+    pref.cleared_at = now
+    pref.updated_at = now
+    await db.commit()
+    return {"conversation_id": conversation.id, "cleared": True, "cleared_count": cleared_count}
+
+
+@router.post("/{conversation_id}/report", status_code=201, summary="Report a contact or conversation")
+async def report_conversation(
+    conversation_id: str,
+    payload: ReportRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    conversation = await is_member(db, conversation_id, user)
+    other_id = next((str(p) for p in (conversation.participants or []) if str(p) != user.id), None)
+    report = UserReport(
+        reporter_id=user.id,
+        conversation_id=conversation.id,
+        reported_user_id=other_id if (conversation.conversation_type or "private") == "private" else None,
+        reason=payload.reason.strip(),
+        details=(payload.details or "").strip() or None,
+        created_at=datetime.now(timezone.utc),
+    )
+    db.add(report)
+    await db.commit()
+    await db.refresh(report)
+    return {"id": report.id, "conversation_id": conversation.id, "status": "submitted"}

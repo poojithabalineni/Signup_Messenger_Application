@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import {
   AlertCircle,
   ArrowRight,
@@ -11,6 +11,7 @@ import {
   X,
 } from "lucide-react";
 import { AuthLayout } from "../components/AuthLayout";
+import GoogleSignInButton from "../components/GoogleSignInButton";
 import { FormInput } from "../components/FormInput";
 import { OTPVerification } from "../components/OTPVerification";
 import { evaluatePasswordRules, PasswordInput } from "../components/PasswordInput";
@@ -35,8 +36,9 @@ type FieldErrors = Partial<Record<keyof SignupFormState | "emailVerified" | "ter
 const USERNAME_REGEX = /^[A-Za-z0-9_.-]+$/;
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-export default function SignupPage() {
+export default function SignupPage({ onLogin }: { onLogin?: (payload: any) => void }) {
   const navigate = useNavigate();
+  const location = useLocation();
   const [form, setForm] = useState<SignupFormState>({
     firstName: "",
     lastName: "",
@@ -69,6 +71,22 @@ export default function SignupPage() {
       setForm((prev) => ({ ...prev, [field]: value }));
       if (apiError) setApiError("");
     };
+
+  useEffect(() => {
+    const params = new URLSearchParams(location.search);
+    const authError = params.get("auth_error");
+    if (!authError) return;
+    const messages: Record<string, string> = {
+      cancelled: "Google sign-up was cancelled. You can try again anytime.",
+      google_unavailable: "Google sign-up is temporarily unavailable. Please create an account with your email.",
+      invalid_state: "Your Google sign-up session expired. Please try again.",
+      email_unverified: "Your Google email address must be verified before continuing.",
+      email_unverified_link: "An account with this email already exists and isn't verified yet. Please sign in with your password first.",
+      oauth_failed: "Unable to complete Google sign-up. Please try again.",
+    };
+    setApiError(messages[authError] || messages.oauth_failed);
+    navigate(location.pathname, { replace: true });
+  }, [location.search, location.pathname, navigate]);
 
   const markTouched = (field: keyof SignupFormState) => () => {
     setTouched((prev) => ({ ...prev, [field]: true }));
@@ -228,7 +246,7 @@ export default function SignupPage() {
       <AuthLayout
         badgeText="PostgreSQL + Verified Onboarding"
         headline="Connect securely with your circle."
-        subheadline="Create your verified LAN Messenger account with real email OTP confirmation, strong password protection, and account recovery."
+        subheadline="Create your verified Ocnora Connect account with real email OTP confirmation, strong password protection, and account recovery."
         highlights={[
           {
             icon: <ShieldCheck size={17} />,
@@ -515,6 +533,8 @@ export default function SignupPage() {
                 </form>
               )}
 
+              {!successData && <GoogleSignInButton intent="signup" />}
+
               <p className="mt-6 text-center text-sm text-slate-400">
                 Already have an account?{" "}
                 <Link
@@ -552,7 +572,7 @@ export default function SignupPage() {
               {legalModal === "terms" ? (
                 <>
                   <p>
-                    By creating a LAN Messenger account, you agree to use the service responsibly
+                    By creating an Ocnora Connect account, you agree to use the service responsibly
                     and respect the privacy of other network participants.
                   </p>
                   <p>

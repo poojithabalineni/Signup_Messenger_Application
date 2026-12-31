@@ -46,7 +46,7 @@ export default function Register() {
     <main className="auth-page">
       <div className="auth-shell register-shell">
         <aside className="auth-story">
-          <div className="auth-brand"><span className="brand-symbol"><MessageCircle size={21} fill="currentColor" /></span><span>LAN Messenger</span></div>
+          <div className="auth-brand"><img src="/ocnora-connect-icon.svg" alt="Ocnora Connect" width="28" height="28" style={{ borderRadius: 8 }} /><span>Ocnora Connect</span></div>
           <div className="story-content">
             <span className="eyebrow"><i /> A LITTLE CLOSER, EVERY DAY</span>
             <h1>Your people.<br /><em>Your place.</em></h1>
@@ -69,7 +69,7 @@ export default function Register() {
           <footer className="auth-story-footer"><span>Designed for your local network</span><span>02 — Make it yours</span></footer>
         </aside>
         <section className="auth-content">
-          <div className="auth-mobile-brand"><span className="brand-symbol"><MessageCircle size={19} fill="currentColor" /></span> LAN Messenger</div>
+          <div className="auth-mobile-brand"><img src="/ocnora-connect-icon.svg" alt="Ocnora Connect" width="24" height="24" style={{ borderRadius: 6 }} /> Ocnora Connect</div>
           <div className="auth-form-wrap register-form-wrap">
             <Link className="back-link" to="/login"><ArrowLeft size={15} /> Back to sign in</Link>
             <div className="auth-heading">
@@ -92,7 +92,7 @@ export default function Register() {
             </form>
             <div className="auth-switch">Already have an account? <Link to="/login">Sign in</Link></div>
           </div>
-          <footer className="auth-content-footer"><span>© LAN Messenger</span><span>Secure · Local · Yours</span></footer>
+          <footer className="auth-content-footer"><span>© Ocnora Connect · Ocnora</span><span>One Platform. Every Connection.</span></footer>
         </section>
       </div>
     </main>

@@ -1,0 +1,17 @@
+{
+  "name": "Ocnora Connect",
+  "short_name": "Ocnora Connect",
+  "description": "Private Messaging — One Platform. Every Connection.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#111b21",
+  "theme_color": "#00a884",
+  "icons": [
+    {
+      "src": "/ocnora-connect-icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

@@ -3,7 +3,7 @@ import re
 import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Optional
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy import delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import settings
@@ -549,6 +549,7 @@ async def issue_ws_ticket(
 @router.post("/logout", summary="Revoke the refresh token")
 async def logout(
     payload: LogoutRequest,
+    response: Response,
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -556,6 +557,7 @@ async def logout(
     user.status = "offline"
     user.last_seen = datetime.now(timezone.utc)
     await db.commit()
+    response.delete_cookie("lan_refresh_token", path="/api/auth")
     return {"message": "Logged out successfully"}
 
 

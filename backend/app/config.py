@@ -14,7 +14,7 @@ def _normalize_database_url(url: str) -> str:
 
 
 class Settings:
-    app_name = os.getenv("APP_NAME", "LAN Messenger")
+    app_name = os.getenv("APP_NAME", "Ocnora Connect")
     database_url = _normalize_database_url(
         os.getenv("DATABASE_URL", "postgresql+psycopg://localhost:5432/lan_messenger")
     )
@@ -28,7 +28,7 @@ class Settings:
     upload_dir = Path(os.getenv("UPLOAD_DIR", "./uploads"))
     if not upload_dir.is_absolute():
         upload_dir = Path(__file__).resolve().parents[1] / upload_dir
-    max_upload_size = int(os.getenv("MAX_UPLOAD_SIZE", str(50 * 1024 * 1024)))
+    max_upload_size = int(os.getenv("MAX_UPLOAD_SIZE", str(100 * 1024 * 1024)))
     max_voice_size = int(os.getenv("MAX_VOICE_SIZE", str(25 * 1024 * 1024)))
     max_profile_picture_size = int(os.getenv("MAX_PROFILE_PICTURE_SIZE", str(5 * 1024 * 1024)))
     user_storage_quota_bytes = int(os.getenv("USER_STORAGE_QUOTA_BYTES", str(500 * 1024 * 1024)))
@@ -48,6 +48,25 @@ class Settings:
     login_max_attempts = int(os.getenv("LOGIN_MAX_ATTEMPTS", "5"))
     login_lockout_seconds = int(os.getenv("LOGIN_LOCKOUT_SECONDS", "900"))
     login_attempt_window_seconds = int(os.getenv("LOGIN_ATTEMPT_WINDOW_SECONDS", "900"))
+
+    # Optional External AI Provider Configuration (provider-independent OpenAI-compatible interface)
+    llm_base_url = os.getenv("LLM_BASE_URL", "").strip().rstrip("/")
+    llm_api_key = os.getenv("LLM_API_KEY", "").strip()
+    llm_model = os.getenv("LLM_MODEL", "").strip()
+    llm_timeout_seconds = float(os.getenv("LLM_TIMEOUT_SECONDS", "20"))
+
+    # WebRTC ICE (STUN / TURN) Configuration
+    stun_urls = [x.strip() for x in os.getenv("STUN_URLS", "stun:stun.l.google.com:19302,stun:stun1.l.google.com:19302").split(",") if x.strip()]
+    turn_url = os.getenv("TURN_URL", "").strip()
+    turn_username = os.getenv("TURN_USERNAME", "").strip()
+    turn_credential = os.getenv("TURN_CREDENTIAL", "").strip()
+    call_ring_timeout_seconds = int(os.getenv("CALL_RING_TIMEOUT_SECONDS", "45"))
+
+    # Google OAuth 2.0 / OpenID Connect (client secret MUST remain backend-only)
+    google_client_id = os.getenv("GOOGLE_CLIENT_ID", "").strip()
+    google_client_secret = os.getenv("GOOGLE_CLIENT_SECRET", "").strip()
+    google_redirect_uri = os.getenv("GOOGLE_REDIRECT_URI", "").strip()
+    lan_public_url = os.getenv("LAN_PUBLIC_URL", "").strip().rstrip("/")
 
 
 settings = Settings()

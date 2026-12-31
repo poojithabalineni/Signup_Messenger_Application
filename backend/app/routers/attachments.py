@@ -6,8 +6,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from typing import Optional
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import delete, func, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -15,14 +16,43 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import settings
 from app.database import get_db
 from app.exceptions import AttachmentUploadError
-from app.models import Attachment, Message, User
+from app.models import Attachment, AttachmentAccess, Message, User, VoiceTranscript
 from app.routers.auth import _client_ip, _enforce_rate_limit
 from app.routers.blocks import ensure_not_blocked_in_conversation
 from app.routers.conversations import is_member
 from app.routers.messages import create_message
-from app.security import get_current_user
+from app.schemas import MessagePermissionPolicy
+from app.security import decode_access_token, get_current_user
+from app.services.file_validation import (
+    ALLOWED_FILE_TYPES,
+    CANONICAL_MIME_TYPES,
+    GENERIC_MIME_TYPES,
+    VOICE_EXTENSIONS,
+    sanitize_filename,
+    validate_file_bytes_signature,
+    validate_upload_metadata,
+)
+from app.services.security_service import (
+    create_signed_attachment_token,
+    ensure_attachment_accessible,
+    get_attachment_access_record,
+    record_security_activity,
+    verify_signed_attachment_token,
+)
 from app.utils import parse_uuid, public_user
 from app.websocket_manager import manager
+
+optional_bearer = HTTPBearer(auto_error=False)
+
+
+async def optional_current_user(
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(optional_bearer),
+    db: AsyncSession = Depends(get_db),
+) -> Optional[User]:
+    if not credentials:
+        return None
+    user_id = decode_access_token(credentials.credentials)
+    return (await db.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
 
 router = APIRouter(prefix="/api/attachments", tags=["ATTACHMENTS"])
 message_attachments_router = APIRouter(prefix="/api/messages", tags=["ATTACHMENTS"])
@@ -85,44 +115,7 @@ GENERIC_MIME_TYPES = {"application/octet-stream", "binary/octet-stream"}
 def validate_file_signature(path: Path, suffix: str) -> None:
     with path.open("rb") as source:
         header = source.read(32)
-    if suffix in {".jpg", ".jpeg"}:
-        valid = header.startswith(b"\xff\xd8\xff")
-    elif suffix == ".png":
-        valid = header.startswith(b"\x89PNG\r\n\x1a\n")
-    elif suffix == ".gif":
-        valid = header.startswith((b"GIF87a", b"GIF89a"))
-    elif suffix == ".webp":
-        valid = header.startswith(b"RIFF") and header[8:12] == b"WEBP"
-    elif suffix == ".pdf":
-        valid = header.startswith(b"%PDF-")
-    elif suffix in {".zip", ".docx", ".xlsx", ".pptx"}:
-        valid = header.startswith((b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08"))
-    elif suffix in {".doc", ".xls", ".ppt"}:
-        valid = header.startswith(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1")
-    elif suffix in {".mp4", ".mov", ".m4a"}:
-        valid = len(header) >= 12 and header[4:8] == b"ftyp"
-    elif suffix == ".webm":
-        valid = header.startswith(b"\x1a\x45\xdf\xa3")
-    elif suffix in {".ogg", ".opus"}:
-        valid = header.startswith(b"OggS")
-    elif suffix == ".wav":
-        valid = header.startswith(b"RIFF") and header[8:12] == b"WAVE"
-    elif suffix == ".mp3":
-        valid = header.startswith(b"ID3") or (len(header) > 1 and header[0] == 0xFF and header[1] & 0xE0 == 0xE0)
-    elif suffix in {".txt", ".csv"}:
-        valid = b"\x00" not in header
-        if valid:
-            try:
-                header.decode("utf-8")
-            except UnicodeDecodeError:
-                valid = False
-    else:
-        valid = False
-    if not valid:
-        raise HTTPException(
-            status_code=400,
-            detail={"code": "INVALID_FILE_CONTENT", "message": "File content does not match the selected file type"},
-        )
+    validate_file_bytes_signature(header, suffix)
 
 
 def safe_stored_path(attachment) -> Path:
@@ -146,24 +139,12 @@ async def store_attachment(
     user: User,
     is_voice: bool = False,
     duration_seconds: Optional[float] = None,
+    permissions: Optional[MessagePermissionPolicy] = None,
 ) -> dict:
     conversation = await is_member(db, conversation_id, user)
     await ensure_not_blocked_in_conversation(db, conversation, user.id)
-    original_name = Path((file.filename or ("voice-message.webm" if is_voice else "attachment")).replace("\\", "/")).name
-    suffix = Path(original_name).suffix.lower()
-    expected_mimes = ALLOWED_FILE_TYPES.get(suffix)
-    if not expected_mimes or (is_voice and suffix not in VOICE_EXTENSIONS):
-        raise HTTPException(
-            status_code=400,
-            detail={
-                "code": "UNSUPPORTED_FILE",
-                "message": "Unsupported audio format for voice message" if is_voice else "This file extension is not allowed",
-            },
-        )
-    raw_mime = (file.content_type or mimetypes.guess_type(original_name)[0] or "application/octet-stream").lower()
-    mime_type = raw_mime.split(";")[0].strip()
-    if mime_type not in expected_mimes and mime_type not in GENERIC_MIME_TYPES:
-        raise HTTPException(status_code=400, detail={"code": "MIME_TYPE_MISMATCH", "message": "File content type does not match its extension"})
+    original_name = sanitize_filename(file.filename, "voice-message.webm" if is_voice else "attachment")
+    suffix, canonical_mime = validate_upload_metadata(original_name, file.content_type, is_voice=is_voice)
 
     if duration_seconds is not None and (duration_seconds < 0 or duration_seconds > 3600):
         raise HTTPException(status_code=400, detail={"code": "INVALID_DURATION", "message": "Voice duration must be between 0 and 3600 seconds"})
@@ -225,6 +206,14 @@ async def store_attachment(
             uploaded_at=now,
         )
         db.add(att)
+        await db.flush()
+        db.add(
+            AttachmentAccess(
+                attachment_id=att.id,
+                policy={"private": True, "revocable": True},
+                created_at=now,
+            )
+        )
         await db.commit()
         await db.refresh(att)
         try:
@@ -235,6 +224,7 @@ async def store_attachment(
                 None,
                 "voice" if is_voice else "attachment",
                 att.id,
+                permissions=permissions,
             )
         except Exception:
             await db.execute(delete(Attachment).where(Attachment.id == att.id))
@@ -274,10 +264,19 @@ async def store_attachment(
         await file.close()
 
 
+def _parse_bool_form(value: Optional[str], default: bool = True) -> bool:
+    if value is None:
+        return default
+    return str(value).strip().lower() not in ("false", "0", "no", "off")
+
+
 @router.post("/upload", status_code=201, summary="Upload an attachment")
 async def upload_attachment(
     conversation_id: str = Form(...),
     file: UploadFile = File(...),
+    allow_forward: Optional[str] = Form(default=None),
+    allow_save: Optional[str] = Form(default=None),
+    allow_download: Optional[str] = Form(default=None),
     request: Request = None,
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
@@ -290,7 +289,14 @@ async def upload_attachment(
         code="UPLOAD_RATE_LIMITED",
         message="Too many file uploads. Please wait a moment before uploading again.",
     )
-    return await store_attachment(db, conversation_id, file, user)
+    perms = None
+    if allow_forward is not None or allow_save is not None or allow_download is not None:
+        perms = MessagePermissionPolicy(
+            allow_forward=_parse_bool_form(allow_forward, True),
+            allow_save=_parse_bool_form(allow_save, True),
+            allow_download=_parse_bool_form(allow_download, True),
+        )
+    return await store_attachment(db, conversation_id, file, user, permissions=perms)
 
 
 @router.post("/voice", status_code=201, summary="Upload a voice message")
@@ -298,6 +304,9 @@ async def upload_voice_message(
     conversation_id: str = Form(...),
     duration_seconds: Optional[float] = Form(default=None),
     file: UploadFile = File(...),
+    allow_forward: Optional[str] = Form(default=None),
+    allow_save: Optional[str] = Form(default=None),
+    allow_download: Optional[str] = Form(default=None),
     request: Request = None,
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
@@ -310,7 +319,14 @@ async def upload_voice_message(
         code="UPLOAD_RATE_LIMITED",
         message="Too many voice uploads. Please wait a moment before uploading again.",
     )
-    return await store_attachment(db, conversation_id, file, user, is_voice=True, duration_seconds=duration_seconds)
+    perms = None
+    if allow_forward is not None or allow_save is not None or allow_download is not None:
+        perms = MessagePermissionPolicy(
+            allow_forward=_parse_bool_form(allow_forward, True),
+            allow_save=_parse_bool_form(allow_save, True),
+            allow_download=_parse_bool_form(allow_download, True),
+        )
+    return await store_attachment(db, conversation_id, file, user, is_voice=True, duration_seconds=duration_seconds, permissions=perms)
 
 
 @message_attachments_router.post("/voice", status_code=201, summary="Upload a voice message to a conversation")
@@ -410,11 +426,12 @@ async def attachment_details(
         raise HTTPException(status_code=404, detail={"code": "ATTACHMENT_NOT_FOUND", "message": "Attachment not found"})
     await is_member(db, attachment.conversation_id, user)
     await _ensure_attachment_not_expired(db, attachment.id)
+    await ensure_attachment_accessible(db, attachment, user.id)
     return await attachment_response(db, attachment)
 
 
-@router.get("/{attachment_id}/download", summary="Download an attachment")
-async def download_attachment(
+@router.get("/{attachment_id}/access", summary="Issue a short-lived signed attachment access URL")
+async def get_attachment_access_url(
     attachment_id: str,
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
@@ -425,6 +442,81 @@ async def download_attachment(
         raise HTTPException(status_code=404, detail={"code": "ATTACHMENT_NOT_FOUND", "message": "Attachment not found"})
     await is_member(db, attachment.conversation_id, user)
     await _ensure_attachment_not_expired(db, attachment.id)
+    await ensure_attachment_accessible(db, attachment, user.id)
+
+    token, expires_at = create_signed_attachment_token(attachment.id, user.id)
+    return {
+        "attachment_id": attachment.id,
+        "revoked": False,
+        "expires_at": expires_at,
+        "access_url": f"/api/attachments/{attachment.id}/download?access_token={token}",
+    }
+
+
+@router.post("/{attachment_id}/revoke", summary="Revoke future access to an attachment")
+async def revoke_attachment_access(
+    attachment_id: str,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    att_uuid = parse_uuid(attachment_id, "attachment_id")
+    attachment = (await db.execute(select(Attachment).where(Attachment.id == att_uuid))).scalar_one_or_none()
+    if not attachment or attachment.deleted_at:
+        raise HTTPException(status_code=404, detail={"code": "ATTACHMENT_NOT_FOUND", "message": "Attachment not found"})
+    conversation = await is_member(db, attachment.conversation_id, user)
+    is_admin = user.id in {str(a) for a in (conversation.administrators or [])}
+    if attachment.sender_id != user.id and not is_admin:
+        raise HTTPException(
+            status_code=403,
+            detail={"code": "FORBIDDEN", "message": "Only the sender or a group administrator can revoke attachment access"},
+        )
+
+    now = datetime.now(timezone.utc)
+    access = await get_attachment_access_record(db, attachment.id)
+    if not access:
+        access = AttachmentAccess(attachment_id=attachment.id, policy={"private": True}, created_at=now)
+        db.add(access)
+    access.revoked_at = now
+    access.revoked_by = user.id
+
+    await record_security_activity(
+        db,
+        user.id,
+        "attachment.access.revoked",
+        "Revoked future access to an attachment",
+        metadata={"attachment_id": attachment.id, "conversation_id": attachment.conversation_id},
+    )
+    await db.commit()
+    await manager.broadcast(
+        attachment.conversation_id,
+        {
+            "event": "attachment.revoked",
+            "data": {"attachment_id": attachment.id, "conversation_id": attachment.conversation_id, "revoked_at": now},
+        },
+    )
+    return {"attachment_id": attachment.id, "revoked": True, "revoked_at": now}
+
+
+@router.get("/{attachment_id}/download", summary="Download an attachment")
+async def download_attachment(
+    attachment_id: str,
+    user: Optional[User] = Depends(optional_current_user),
+    db: AsyncSession = Depends(get_db),
+    access_token: Optional[str] = None,
+):
+    att_uuid = parse_uuid(attachment_id, "attachment_id")
+    if access_token:
+        user_id = verify_signed_attachment_token(access_token, att_uuid)
+        user = (await db.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
+    if not user:
+        raise HTTPException(status_code=401, detail={"code": "NOT_AUTHENTICATED", "message": "Authentication required"})
+
+    attachment = (await db.execute(select(Attachment).where(Attachment.id == att_uuid))).scalar_one_or_none()
+    if not attachment or attachment.deleted_at:
+        raise HTTPException(status_code=404, detail={"code": "ATTACHMENT_NOT_FOUND", "message": "Attachment not found"})
+    await is_member(db, attachment.conversation_id, user)
+    await _ensure_attachment_not_expired(db, attachment.id)
+    await ensure_attachment_accessible(db, attachment, user.id)
     path = safe_stored_path(attachment)
     if not path.is_file():
         raise HTTPException(status_code=404, detail={"code": "FILE_NOT_FOUND", "message": "Stored file is unavailable"})
@@ -432,7 +524,45 @@ async def download_attachment(
         path,
         filename=attachment.original_filename,
         media_type=attachment.mime_type,
-        headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "private, max-age=3600"},
+        headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"},
+    )
+
+
+@router.get("/{attachment_id}/preview", summary="Secure inline preview for in-app only / view-only attachments")
+async def preview_attachment(
+    attachment_id: str,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Serve inline preview to authenticated conversation members even when device download is disabled.
+
+    Revoked, expired, or unauthorized attachments are strictly rejected.
+    """
+    att_uuid = parse_uuid(attachment_id, "attachment_id")
+    attachment = (await db.execute(select(Attachment).where(Attachment.id == att_uuid))).scalar_one_or_none()
+    if not attachment or attachment.deleted_at:
+        raise HTTPException(status_code=404, detail={"code": "ATTACHMENT_NOT_FOUND", "message": "Attachment not found"})
+    await is_member(db, attachment.conversation_id, user)
+    await _ensure_attachment_not_expired(db, attachment.id)
+    access = (
+        await db.execute(select(AttachmentAccess).where(AttachmentAccess.attachment_id == attachment.id))
+    ).scalar_one_or_none()
+    if access and access.revoked_at is not None:
+        raise HTTPException(
+            status_code=403,
+            detail={"code": "ATTACHMENT_REVOKED", "message": "Access to this attachment has been revoked."},
+        )
+    path = safe_stored_path(attachment)
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail={"code": "FILE_NOT_FOUND", "message": "Stored file is unavailable"})
+    return FileResponse(
+        path,
+        media_type=attachment.mime_type,
+        headers={
+            "Content-Disposition": "inline",
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "no-store",
+        },
     )
 
 
@@ -487,3 +617,83 @@ async def delete_attachment(
             },
         )
     return {"message": "Attachment deleted successfully"}
+
+
+@router.get("/{attachment_id}/transcript", summary="VOICE-01: Get voice message transcript")
+async def get_voice_transcript(
+    attachment_id: str,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    att_uuid = parse_uuid(attachment_id, "attachment_id")
+    attachment = (await db.execute(select(Attachment).where(Attachment.id == att_uuid))).scalar_one_or_none()
+    if not attachment or attachment.deleted_at:
+        raise HTTPException(status_code=404, detail={"code": "ATTACHMENT_NOT_FOUND", "message": "Attachment not found"})
+    if not attachment.is_voice_message:
+        raise HTTPException(status_code=400, detail={"code": "NOT_A_VOICE_MESSAGE", "message": "Transcripts are available for voice messages only"})
+    await is_member(db, attachment.conversation_id, user)
+    await _ensure_attachment_not_expired(db, attachment.id)
+    await ensure_attachment_accessible(db, attachment, user.id)
+
+    tr = (await db.execute(select(VoiceTranscript).where(VoiceTranscript.attachment_id == attachment.id))).scalar_one_or_none()
+    if not tr:
+        return {
+            "attachment_id": attachment.id,
+            "status": "provider_unconfigured",
+            "transcript_text": None,
+            "language": None,
+            "model_version": "none",
+            "message": "No external speech-to-text provider is configured on the server.",
+        }
+    return {
+        "attachment_id": attachment.id,
+        "status": tr.status,
+        "transcript_text": tr.transcript_text,
+        "language": tr.language,
+        "model_version": tr.model_version,
+        "error_message": tr.error_message,
+        "updated_at": tr.updated_at,
+    }
+
+
+@router.post("/{attachment_id}/transcription/retry", summary="VOICE-01: Queue or retry voice message transcription")
+async def retry_voice_transcription(
+    attachment_id: str,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    att_uuid = parse_uuid(attachment_id, "attachment_id")
+    attachment = (await db.execute(select(Attachment).where(Attachment.id == att_uuid))).scalar_one_or_none()
+    if not attachment or attachment.deleted_at:
+        raise HTTPException(status_code=404, detail={"code": "ATTACHMENT_NOT_FOUND", "message": "Attachment not found"})
+    if not attachment.is_voice_message:
+        raise HTTPException(status_code=400, detail={"code": "NOT_A_VOICE_MESSAGE", "message": "Transcripts are available for voice messages only"})
+    await is_member(db, attachment.conversation_id, user)
+    await _ensure_attachment_not_expired(db, attachment.id)
+    await ensure_attachment_accessible(db, attachment, user.id)
+
+    now = datetime.now(timezone.utc)
+    tr = (await db.execute(select(VoiceTranscript).where(VoiceTranscript.attachment_id == attachment.id))).scalar_one_or_none()
+    if not tr:
+        tr = VoiceTranscript(
+            attachment_id=attachment.id,
+            status="provider_unconfigured",
+            model_version="none",
+            error_message="Configure an STT provider to enable automatic transcription.",
+            created_at=now,
+            updated_at=now,
+        )
+        db.add(tr)
+    else:
+        tr.status = "provider_unconfigured"
+        tr.error_message = "Configure an STT provider to enable automatic transcription."
+        tr.updated_at = now
+    await db.commit()
+    await db.refresh(tr)
+    return {
+        "attachment_id": attachment.id,
+        "status": tr.status,
+        "transcript_text": tr.transcript_text,
+        "error_message": tr.error_message,
+        "updated_at": tr.updated_at,
+    }

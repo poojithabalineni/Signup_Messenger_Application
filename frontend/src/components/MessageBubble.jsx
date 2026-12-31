@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import { AlertCircle, Check, CheckCheck, Clock3, Copy, Forward, MoreHorizontal, Pencil, Pin, PinOff, Reply, SmilePlus, Star, Trash2 } from "lucide-react";
+import { AlertCircle, Check, CheckCheck, CheckCircle2, Clock3, Copy, ExternalLink, Forward, Lock, MapPin, MoreHorizontal, Pencil, Pin, PinOff, Radio, Reply, ShieldOff, SmilePlus, Star, Trash2, Vote } from "lucide-react";
 import Avatar from "./Avatar";
 import AttachmentPreview from "./AttachmentPreview";
 import ReactionPicker from "./ReactionPicker";
 import VoiceMessagePlayer from "./VoiceMessagePlayer";
+import { parseStickerMessage } from "../utils/avatarStickers";
 
 function messageTime(value) {
   if (!value) return "";
@@ -25,7 +26,7 @@ function formatRemaining(expiresAt) {
   return `${Math.ceil(diffSec / 86400)}d`;
 }
 
-export default function MessageBubble({ message, outgoing, isGroup, currentUser, participants = [], onReply, onEdit, onDelete, onCopy, onReact, onRead, onForward, onPin, onSave }) {
+export default function MessageBubble({ message, outgoing, isGroup, currentUser, participants = [], onReply, onEdit, onDelete, onCopy, onReact, onRead, onForward, onPin, onSave, onRevokeAttachment, onVotePoll, onClosePoll, onStopLiveLocation }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [reactionPickerOpen, setReactionPickerOpen] = useState(false);
   const [, setTick] = useState(0);
@@ -51,9 +52,9 @@ export default function MessageBubble({ message, outgoing, isGroup, currentUser,
       }
     };
     const observer = new IntersectionObserver(([entry]) => {
-      visible = entry.isIntersecting && entry.intersectionRatio >= 0.6;
+      visible = entry.isIntersecting;
       markVisibleAsRead();
-    }, { threshold: 0.25 });
+    }, { threshold: 0.1 });
     if (rowRef.current) observer.observe(rowRef.current);
     document.addEventListener("visibilitychange", markVisibleAsRead);
     return () => {
@@ -120,12 +121,139 @@ export default function MessageBubble({ message, outgoing, isGroup, currentUser,
         )}
         {deletedForEveryone
           ? <p>This message was deleted.</p>
+          : message.message_type === "poll" && message.poll
+          ? (() => {
+            const totalVotes = message.poll.total_votes || 0;
+            return (
+              <div className="inline-poll-card">
+                <div className="inline-poll-header">
+                  <strong className="inline-poll-title">
+                    <Vote size={14} className="shrink-0" />
+                    <span>{message.poll.title}</span>
+                  </strong>
+                  <span className={`inline-poll-status ${message.poll.status}`}>{message.poll.status.toUpperCase()}</span>
+                </div>
+                {message.poll.description && <p className="inline-poll-desc">{message.poll.description}</p>}
+                {message.poll.is_anonymous && <small className="inline-poll-note">Anonymous voting</small>}
+                <div className="inline-poll-options">
+                  {(message.poll.options || []).map((opt) => {
+                    const chosen = message.poll.my_votes?.includes(opt.id);
+                    const pct = totalVotes > 0 ? Math.round(((opt.vote_count || 0) / totalVotes) * 100) : 0;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        disabled={message.poll.status !== "open"}
+                        className={`inline-poll-option ${chosen ? "selected" : ""}`}
+                        onClick={() => onVotePoll?.(message.poll.id, opt.id)}
+                      >
+                        <span className="inline-poll-option-row">
+                          <span className="inline-poll-option-label">{chosen ? "✓ " : ""}{opt.label}</span>
+                          <span className="inline-poll-option-stats">{opt.vote_count || 0} ({pct}%)</span>
+                        </span>
+                        <span className="inline-poll-bar-track">
+                          <span className="inline-poll-bar-fill" style={{ width: `${pct}%` }} />
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="inline-poll-footer">
+                  <small>{totalVotes} vote{totalVotes === 1 ? "" : "s"}</small>
+                  {message.poll.status === "open" && message.poll.created_by === currentUser.id && (
+                    <button
+                      type="button"
+                      className="inline-poll-close-btn"
+                      onClick={() => onClosePoll?.(message.poll.id)}
+                    >
+                      Close poll
+                    </button>
+                  )}
+                </div>
+                {message.poll.decision_record && (
+                  <small className="inline-poll-result">
+                    <CheckCircle2 size={12} /> {message.poll.decision_record.summary}
+                  </small>
+                )}
+              </div>
+            );
+          })()
+          : message.message_type === "location" && message.location
+          ? (
+            <div className="location-card">
+              <div className="location-card-header">
+                <strong className="location-card-title">
+                  {message.location.is_live ? <Radio size={14} style={{ flexShrink: 0, color: message.location.is_active ? "#34d399" : "#94a3b8" }} /> : <MapPin size={14} style={{ flexShrink: 0 }} />}
+                  <span>{message.location.label || (message.location.is_live ? "Live location" : "Current location")}</span>
+                </strong>
+                {message.location.is_live && (
+                  <span className={`location-live-badge ${message.location.is_active ? "active" : ""}`}>
+                    {message.location.is_active ? "LIVE" : "ENDED"}
+                  </span>
+                )}
+              </div>
+              <div className="location-map-wrap">
+                <iframe
+                  title="Shared location map"
+                  className="location-map-frame"
+                  src={`https://www.openstreetmap.org/export/embed.html?bbox=${message.location.longitude - 0.006},${message.location.latitude - 0.0045},${message.location.longitude + 0.006},${message.location.latitude + 0.0045}&layer=mapnik&marker=${message.location.latitude},${message.location.longitude}`}
+                  loading="lazy"
+                />
+              </div>
+              <div className="location-card-footer">
+                <small>
+                  Updated {messageTime(message.location.last_updated_at || message.location.created_at)} IST
+                </small>
+                <a
+                  href={`https://www.openstreetmap.org/?mlat=${message.location.latitude}&mlon=${message.location.longitude}#map=16/${message.location.latitude}/${message.location.longitude}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="location-open-link"
+                >
+                  Open map <ExternalLink size={11} />
+                </a>
+              </div>
+              {outgoing && message.location.is_live && message.location.is_active && (
+                <button
+                  type="button"
+                  className="remove-photo"
+                  style={{ padding: "4px 10px", fontSize: 11.5, alignSelf: "flex-start" }}
+                  onClick={() => onStopLiveLocation?.(message.location.id)}
+                >
+                  Stop sharing live location
+                </button>
+              )}
+            </div>
+          )
+          : message.attachment?.is_revoked
+            ? <p className="attachment-error">Attachment access was revoked.</p>
           : (message.message_type === "voice" || message.attachment?.is_voice_message)
           ? <VoiceMessagePlayer attachment={message.attachment} outgoing={outgoing} />
           : message.message_type === "attachment"
-          ? <AttachmentPreview attachment={message.attachment} />
-          : <p>{message.content}</p>}
+          ? <AttachmentPreview attachment={message.attachment} downloadDisabled={!outgoing && message.permissions?.allow_download === false} />
+          : (() => {
+            const sticker = parseStickerMessage(message.content);
+            if (sticker) {
+              return (
+                <div className="sticker-bubble-content" title={sticker.label} style={{ display: "flex", flexDirection: "column", alignItems: "center", padding: "4px 6px" }}>
+                  <img src={sticker.url} alt={`${sticker.label} sticker`} style={{ width: 132, height: 146, objectFit: "contain", display: "block", userSelect: "none" }} />
+                </div>
+              );
+            }
+            return <p>{message.content}</p>;
+          })()}
         <div className="message-meta">
+          {!deletedForEveryone && message.permissions && (!message.permissions.allow_forward || !message.permissions.allow_download || !message.permissions.allow_save) && (
+            <small
+              className="pinned-badge"
+              title="App-level attachment access controls enforced by the backend; screenshots cannot be prevented."
+            >
+              <Lock size={10} />{" "}
+              {!message.permissions.allow_forward && !message.permissions.allow_download && !message.permissions.allow_save
+                ? "In-app only"
+                : "Custom access"}
+            </small>
+          )}
           {!deletedForEveryone && message.is_pinned && (
             <small className="pinned-badge" title="Pinned message">
               <Pin size={10} /> Pinned
@@ -175,15 +303,32 @@ export default function MessageBubble({ message, outgoing, isGroup, currentUser,
             {menuOpen && (
               <div className="message-menu">
                 <button type="button" onClick={() => { onReply(message); setMenuOpen(false); }}><Reply size={14} /> Reply</button>
-                <button type="button" onClick={() => { onForward?.(message); setMenuOpen(false); }}><Forward size={14} /> Forward</button>
+                <button
+                  type="button"
+                  disabled={message.permissions?.allow_forward === false}
+                  title={message.permissions?.allow_forward === false ? "Forwarding disabled by sender" : "Forward message"}
+                  onClick={() => { onForward?.(message); setMenuOpen(false); }}
+                >
+                  <Forward size={14} /> Forward
+                </button>
                 {message.content && <button type="button" onClick={() => { onCopy(message); setMenuOpen(false); }}><Copy size={14} /> Copy text</button>}
                 <button type="button" onClick={() => { setReactionPickerOpen(true); setMenuOpen(false); }}><SmilePlus size={14} /> React</button>
                 <button type="button" onClick={() => { onPin?.(message); setMenuOpen(false); }}>
                   {message.is_pinned ? <><PinOff size={14} /> Unpin</> : <><Pin size={14} /> Pin</>}
                 </button>
-                <button type="button" onClick={() => { onSave?.(message); setMenuOpen(false); }}>
+                <button
+                  type="button"
+                  disabled={message.permissions?.allow_save === false}
+                  title={message.permissions?.allow_save === false ? "Saving disabled by sender" : "Save message"}
+                  onClick={() => { onSave?.(message); setMenuOpen(false); }}
+                >
                   <Star size={14} fill={message.is_saved ? "currentColor" : "none"} /> {message.is_saved ? "Unsave" : "Save"}
                 </button>
+                {outgoing && message.attachment?.id && !message.attachment?.is_revoked && (
+                  <button type="button" className="danger-action" onClick={() => { onRevokeAttachment?.(message.attachment.id); setMenuOpen(false); }}>
+                    <ShieldOff size={14} /> Revoke file access
+                  </button>
+                )}
                 {outgoing && message.message_type === "text" && <button type="button" onClick={() => { onEdit(message); setMenuOpen(false); }}><Pencil size={14} /> Edit</button>}
                 <button type="button" className="danger-action" onClick={() => { onDelete(message); setMenuOpen(false); }}><Trash2 size={14} /> Delete</button>
               </div>

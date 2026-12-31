@@ -59,6 +59,19 @@ SCHEMA_MIGRATIONS = [
     "ALTER TABLE refresh_tokens ADD COLUMN IF NOT EXISTS last_used_at TIMESTAMPTZ",
     "CREATE INDEX IF NOT EXISTS ix_messages_conv_created ON messages (conversation_id, created_at)",
     "CREATE UNIQUE INDEX IF NOT EXISTS uq_messages_client_idempotency ON messages (conversation_id, sender_id, client_message_id) WHERE client_message_id IS NOT NULL",
+    "ALTER TABLE conversation_preferences ADD COLUMN IF NOT EXISTS default_message_permissions JSON",
+    "ALTER TABLE messages ADD COLUMN IF NOT EXISTS poll_id VARCHAR(36)",
+    "CREATE INDEX IF NOT EXISTS ix_messages_poll_id ON messages (poll_id)",
+    "ALTER TABLE conversations ADD COLUMN IF NOT EXISTS shared_theme JSON",
+    "ALTER TABLE conversations ADD COLUMN IF NOT EXISTS shared_theme_updated_by VARCHAR(36)",
+    "ALTER TABLE conversations ADD COLUMN IF NOT EXISTS shared_theme_updated_at TIMESTAMPTZ",
+    "ALTER TABLE conversation_events ADD COLUMN IF NOT EXISTS reminder_minutes_before INTEGER",
+    "ALTER TABLE conversation_events ADD COLUMN IF NOT EXISTS reminded_at TIMESTAMPTZ",
+    "ALTER TABLE conversation_events ADD COLUMN IF NOT EXISTS triggered_at TIMESTAMPTZ",
+    "ALTER TABLE conversation_events ADD COLUMN IF NOT EXISTS linked_message_id VARCHAR(36)",
+    "CREATE INDEX IF NOT EXISTS ix_conversation_events_triggered_at ON conversation_events (triggered_at)",
+    "ALTER TABLE conversation_preferences ADD COLUMN IF NOT EXISTS is_locked BOOLEAN NOT NULL DEFAULT FALSE",
+    "ALTER TABLE conversation_preferences ADD COLUMN IF NOT EXISTS lock_pin_hash VARCHAR(255)",
 ]
 
 

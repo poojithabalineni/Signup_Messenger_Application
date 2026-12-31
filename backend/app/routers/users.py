@@ -13,7 +13,7 @@ from starlette.concurrency import run_in_threadpool
 
 from app.config import settings
 from app.database import get_db
-from app.models import AccountRecoveryCode, ProfilePicture, RefreshToken, User
+from app.models import AccountRecoveryCode, Attachment, AttachmentAccess, BlockedUser, ProfilePicture, RefreshToken, SecurityActivity, User
 from app.routers.attachments import (
     ALLOWED_FILE_TYPES,
     CANONICAL_MIME_TYPES,
@@ -22,7 +22,8 @@ from app.routers.attachments import (
     validate_file_signature,
 )
 from app.schemas import ChangePasswordRequest, PrivacySettingsUpdate, UpdateProfileRequest
-from app.security import get_current_user, hash_password, verify_password
+from app.security import get_current_user, hash_password, revoke_all_user_refresh_tokens, verify_password
+from app.services.security_service import record_security_activity
 from app.utils import can_view_field, parse_uuid, public_user, public_user_for_viewer
 from app.websocket_manager import manager
 
@@ -267,6 +268,13 @@ async def update_profile(
     if not changes:
         return public_user(user, include_email=True)
     user.updated_at = datetime.now(timezone.utc)
+    await record_security_activity(
+        db,
+        user.id,
+        "profile.updated",
+        "Updated profile information",
+        metadata={"fields": list(changes.keys())},
+    )
     await db.commit()
     await db.refresh(user)
     await publish_profile_update(user)
@@ -299,6 +307,13 @@ async def update_privacy_settings(
     if "read_receipts_enabled" in changes and changes["read_receipts_enabled"] is not None:
         user.read_receipts_enabled = bool(changes["read_receipts_enabled"])
     user.updated_at = datetime.now(timezone.utc)
+    await record_security_activity(
+        db,
+        user.id,
+        "privacy.settings.updated",
+        "Updated account privacy visibility settings",
+        metadata=changes,
+    )
     await db.commit()
     await db.refresh(user)
     return {
@@ -376,4 +391,156 @@ async def regenerate_recovery_codes(
         "codes": codes,
         "remaining_count": len(codes),
         "message": "Save these recovery codes in a safe place. Each code can only be used once.",
+    }
+
+
+@router.get("/me/sessions", summary="List active sessions for the current user")
+async def get_my_sessions(
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    now = datetime.now(timezone.utc)
+    rows = (
+        await db.execute(
+            select(RefreshToken)
+            .where(
+                RefreshToken.user_id == user.id,
+                RefreshToken.revoked_at.is_(None),
+                RefreshToken.expires_at > now,
+            )
+            .order_by(RefreshToken.last_used_at.desc(), RefreshToken.created_at.desc())
+        )
+    ).scalars().all()
+    return {
+        "items": [
+            {
+                "id": row.id,
+                "user_agent": row.user_agent or "Unknown device",
+                "ip_address": row.ip_address or "Unknown",
+                "created_at": row.created_at,
+                "last_used_at": row.last_used_at or row.created_at,
+                "expires_at": row.expires_at,
+            }
+            for row in rows
+        ]
+    }
+
+
+@router.delete("/me/sessions/{session_id}", summary="Revoke a specific session")
+async def revoke_my_session(
+    session_id: str,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    sid = parse_uuid(session_id, "session_id")
+    row = (
+        await db.execute(select(RefreshToken).where(RefreshToken.id == sid, RefreshToken.user_id == user.id))
+    ).scalar_one_or_none()
+    if not row:
+        raise HTTPException(status_code=404, detail={"code": "SESSION_NOT_FOUND", "message": "Session not found"})
+    if row.revoked_at is None:
+        row.revoked_at = datetime.now(timezone.utc)
+        await record_security_activity(
+            db,
+            user.id,
+            "session.revoked",
+            "Revoked an active login session",
+            metadata={"session_id": sid},
+        )
+        await db.commit()
+    return {"message": "Session revoked", "session_id": sid}
+
+
+@router.delete("/me/sessions", summary="Revoke all active sessions")
+async def revoke_all_my_sessions(
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    await revoke_all_user_refresh_tokens(db, user.id)
+    await record_security_activity(
+        db,
+        user.id,
+        "session.revoked_all",
+        "Signed out of all active sessions",
+    )
+    await db.commit()
+    return {"message": "All sessions signed out"}
+
+
+@router.get("/me/security", summary="Get aggregated Personal Privacy & Security Dashboard")
+async def get_security_dashboard(
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    now = datetime.now(timezone.utc)
+    sessions = (await get_my_sessions(user, db))["items"]
+
+    blocks = (
+        await db.execute(select(BlockedUser).where(BlockedUser.blocker_id == user.id))
+    ).scalars().all()
+    blocked_ids = [b.blocked_id for b in blocks]
+    blocked_users_map: dict[str, User] = {}
+    if blocked_ids:
+        for bu in (await db.execute(select(User).where(User.id.in_(blocked_ids)))).scalars().all():
+            blocked_users_map[bu.id] = bu
+
+    att_rows = (
+        await db.execute(
+            select(Attachment, AttachmentAccess)
+            .outerjoin(AttachmentAccess, AttachmentAccess.attachment_id == Attachment.id)
+            .where(Attachment.sender_id == user.id, Attachment.deleted_at.is_(None))
+            .order_by(Attachment.uploaded_at.desc())
+            .limit(20)
+        )
+    ).all()
+
+    activities = (
+        await db.execute(
+            select(SecurityActivity)
+            .where(SecurityActivity.user_id == user.id)
+            .order_by(SecurityActivity.created_at.desc())
+            .limit(25)
+        )
+    ).scalars().all()
+
+    return {
+        "privacy": {
+            "last_seen_visibility": user.last_seen_visibility,
+            "online_status_visibility": user.online_status_visibility,
+            "profile_picture_visibility": user.profile_picture_visibility,
+            "read_receipts_enabled": bool(user.read_receipts_enabled),
+        },
+        "sessions": sessions,
+        "blocked_users": [
+            {
+                "id": b.id,
+                "blocked_id": b.blocked_id,
+                "username": blocked_users_map[b.blocked_id].username if b.blocked_id in blocked_users_map else "unknown",
+                "full_name": blocked_users_map[b.blocked_id].full_name if b.blocked_id in blocked_users_map else "User",
+                "created_at": b.created_at,
+            }
+            for b in blocks
+        ],
+        "attachment_grants": [
+            {
+                "attachment_id": att.id,
+                "original_filename": att.original_filename,
+                "conversation_id": att.conversation_id,
+                "uploaded_at": att.uploaded_at,
+                "revoked": bool(acc and acc.revoked_at is not None),
+                "revoked_at": acc.revoked_at if acc else None,
+            }
+            for att, acc in att_rows
+        ],
+        "recent_activity": [
+            {
+                "id": act.id,
+                "event_type": act.event_type,
+                "description": act.description,
+                "ip_address": act.ip_address,
+                "created_at": act.created_at,
+            }
+            for act in activities
+        ],
+        "generated_at": now,
     }

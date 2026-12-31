@@ -6,11 +6,26 @@ from sqlalchemy import delete, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.database import get_db
-from app.models import Attachment, Conversation, Message, SavedMessage, User
+from app.models import Attachment, AttachmentAccess, Conversation, DecisionProposal, Message, MessagePermission, SavedMessage, User
 from app.routers.blocks import ensure_not_blocked_in_conversation
 from app.routers.conversations import is_member
-from app.schemas import ForwardMessageRequest, MessageCreate, MessageDeleteRequest, MessageReactionCreate, MessageUpdate
+from app.schemas import (
+    ForwardMessageRequest,
+    MessageCreate,
+    MessageDeleteRequest,
+    MessagePermissionPolicy,
+    MessagePermissionUpdate,
+    MessageReactionCreate,
+    MessageUpdate,
+    OfflineSyncRequest,
+)
 from app.security import get_current_user
+from app.services.security_service import (
+    enforce_message_action,
+    get_message_permission_data,
+    is_message_expired,
+    record_security_activity,
+)
 from app.utils import parse_uuid
 from app.websocket_manager import manager
 
@@ -61,6 +76,7 @@ def message_response(message: Message) -> dict:
         "is_pinned": bool(getattr(message, "is_pinned", False)),
         "pinned_at": getattr(message, "pinned_at", None),
         "pinned_by": getattr(message, "pinned_by", None),
+        "poll_id": getattr(message, "poll_id", None),
         "expires_at": message.expires_at,
     }
 
@@ -90,6 +106,10 @@ async def detailed_message_response(db: AsyncSession, message: Message, viewer_i
         attachment = (
             await db.execute(select(Attachment).where(Attachment.id == attachment_id))
         ).scalar_one_or_none()
+        acc = (
+            await db.execute(select(AttachmentAccess).where(AttachmentAccess.attachment_id == attachment_id))
+        ).scalar_one_or_none()
+        is_revoked = bool(acc and acc.revoked_at is not None)
         response["attachment"] = (
             {
                 "id": attachment_id,
@@ -98,13 +118,24 @@ async def detailed_message_response(db: AsyncSession, message: Message, viewer_i
                 "mime_type": attachment.mime_type,
                 "is_voice_message": bool(attachment.is_voice_message),
                 "duration_seconds": attachment.duration_seconds,
-                "download_url": f"/api/attachments/{attachment_id}/download",
+                "is_revoked": is_revoked,
+                "download_url": None if is_revoked else f"/api/attachments/{attachment_id}/download",
             }
             if attachment and not attachment.deleted_at
             else None
         )
     else:
         response["attachment"] = None
+
+    perm_data = await get_message_permission_data(db, message)
+    response["permissions"] = {
+        "allow_forward": perm_data["allow_forward"],
+        "allow_download": perm_data["allow_download"],
+        "allow_save": perm_data["allow_save"],
+        "expires_at": perm_data["expires_at"],
+    }
+    if perm_data["expires_at"] and not response.get("expires_at"):
+        response["expires_at"] = perm_data["expires_at"]
 
     if message.reply_to:
         parent = (
@@ -155,6 +186,24 @@ async def detailed_message_response(db: AsyncSession, message: Message, viewer_i
     else:
         response["is_saved"] = False
 
+    poll_id = getattr(message, "poll_id", None)
+    if poll_id:
+        from app.routers.decisions import _serialize_proposal
+        prop = (await db.execute(select(DecisionProposal).where(DecisionProposal.id == poll_id))).scalar_one_or_none()
+        response["poll"] = await _serialize_proposal(db, prop, viewer_id or "") if prop else None
+    else:
+        response["poll"] = None
+
+    if message.message_type == "location":
+        from app.models import LocationMessage
+        from app.routers.locations import serialize_location
+        loc = (
+            await db.execute(select(LocationMessage).where(LocationMessage.message_id == message.id))
+        ).scalar_one_or_none()
+        response["location"] = serialize_location(loc) if loc else None
+    else:
+        response["location"] = None
+
     return response
 
 
@@ -167,6 +216,7 @@ async def create_message(
     attachment_id: Optional[str] = None,
     reply_to: Optional[str] = None,
     client_message_id: Optional[str] = None,
+    permissions: Optional[MessagePermissionPolicy] = None,
 ) -> dict:
     now = datetime.now(timezone.utc)
     now_iso = now.isoformat()
@@ -213,7 +263,9 @@ async def create_message(
     )
 
     expires_at = None
-    if conversation.disappearing_duration_seconds and conversation.disappearing_duration_seconds > 0 and message_type != "system":
+    if permissions and permissions.expires_in_seconds:
+        expires_at = now + timedelta(seconds=permissions.expires_in_seconds)
+    elif conversation.disappearing_duration_seconds and conversation.disappearing_duration_seconds > 0 and message_type != "system":
         expires_at = now + timedelta(seconds=conversation.disappearing_duration_seconds)
 
     msg = Message(
@@ -259,6 +311,22 @@ async def create_message(
     conversation.last_message_id = msg.id
     conversation.last_message_at = now
     conversation.updated_at = now
+
+    if permissions is not None:
+        db.add(
+            MessagePermission(
+                message_id=msg.id,
+                policy_json={
+                    "allow_forward": permissions.allow_forward,
+                    "allow_download": permissions.allow_download,
+                    "allow_save": permissions.allow_save,
+                },
+                expires_at=expires_at,
+                updated_by=sender_id,
+                updated_at=now,
+            )
+        )
+
     await db.commit()
     await db.refresh(msg)
 
@@ -302,7 +370,41 @@ async def send_message(
         payload.message_type,
         payload.attachment_id,
         payload.reply_to,
+        permissions=payload.permissions,
     )
+
+
+@router.post("/sync", summary="Synchronize offline-queued messages idempotently")
+async def sync_offline_messages(
+    payload: OfflineSyncRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    results = []
+    for item in payload.messages:
+        try:
+            conv = await is_member(db, item.conversation_id, user)
+            created = await create_message(
+                db,
+                conv,
+                user,
+                item.content.strip(),
+                message_type="text",
+                reply_to=item.reply_to,
+                client_message_id=item.client_message_id,
+            )
+            results.append({"client_message_id": item.client_message_id, "status": "synced", "message": created})
+        except HTTPException as exc:
+            detail = exc.detail if isinstance(exc.detail, dict) else {"message": str(exc.detail)}
+            results.append(
+                {
+                    "client_message_id": item.client_message_id,
+                    "status": "failed",
+                    "code": detail.get("code", "SYNC_FAILED"),
+                    "message": detail.get("message", "Could not sync message"),
+                }
+            )
+    return {"items": results}
 
 
 @router.get("/saved/all", summary="List all saved/starred messages for the current user")
@@ -378,13 +480,14 @@ async def message_history(
             .limit(limit * 2 + 1)
         )
     ).scalars().all()
-    visible = [
-        m
-        for m in rows
-        if m.is_deleted_for_everyone
-        or m.is_deleted
-        or user.id not in [str(x) for x in (m.deleted_for_user_ids or [])]
-    ]
+    visible = []
+    for m in rows:
+        if not (m.is_deleted_for_everyone or m.is_deleted) and user.id in [str(x) for x in (m.deleted_for_user_ids or [])]:
+            continue
+        perm_data = await get_message_permission_data(db, m)
+        if is_message_expired(m, perm_data.get("expires_at")):
+            continue
+        visible.append(m)
     has_more = len(visible) > limit
     sliced = visible[:limit]
     items = [await detailed_message_response(db, item, user.id) for item in sliced]
@@ -513,6 +616,83 @@ async def delete_message(
     }
 
 
+@router.post("/{conversation_id}/read-all", summary="Mark all unread messages in a conversation as read")
+async def mark_conversation_read_all(
+    conversation_id: str,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    conversation = await is_member(db, conversation_id, user)
+    send_receipt_event = bool(getattr(user, "read_receipts_enabled", True))
+
+    now = datetime.now(timezone.utc)
+    now_iso = now.isoformat()
+    rows = (
+        await db.execute(
+            select(Message).where(
+                Message.conversation_id == conversation.id,
+                Message.sender_id != user.id,
+                Message.is_deleted.is_(False),
+                Message.is_deleted_for_everyone.is_(False),
+                Message.message_type != "system",
+                or_(Message.expires_at.is_(None), Message.expires_at > now),
+            )
+        )
+    ).scalars().all()
+
+    marked_ids = []
+    for msg in rows:
+        if user.id in [str(x) for x in (msg.deleted_for_user_ids or [])]:
+            continue
+        read_by = [str(x) for x in (msg.read_by or [])]
+        if user.id in read_by:
+            continue
+        msg.read_by = [*read_by, user.id]
+        delivered_to = [str(x) for x in (msg.delivered_to or [])]
+        if user.id not in delivered_to:
+            msg.delivered_to = [*delivered_to, user.id]
+        read_ts = dict(msg.read_timestamps or {})
+        read_ts[user.id] = now_iso
+        msg.read_timestamps = read_ts
+        deliv_ts = dict(msg.delivered_timestamps or {})
+        deliv_ts[user.id] = now_iso
+        msg.delivered_timestamps = deliv_ts
+        marked_ids.append(msg.id)
+
+    if marked_ids:
+        await db.commit()
+        # Always persist read_by so the user's own unread count stays 0 across logout/login.
+        # Only broadcast read receipts to other participants when read_receipts_enabled is ON.
+        if send_receipt_event:
+            for mid in marked_ids:
+                await manager.broadcast(
+                    conversation.id,
+                    {
+                        "event": "message.read",
+                        "data": {
+                            "message_id": mid,
+                            "user_id": user.id,
+                            "conversation_id": conversation.id,
+                            "read_at": now,
+                        },
+                    },
+                )
+        else:
+            await manager.send_to_user_global(
+                user.id,
+                {
+                    "event": "conversation.read_local",
+                    "data": {"conversation_id": conversation.id, "message_ids": marked_ids},
+                },
+            )
+    return {
+        "conversation_id": conversation.id,
+        "marked_count": len(marked_ids),
+        "message_ids": marked_ids,
+        "read_at": now if marked_ids else None,
+    }
+
+
 @router.post("/{message_id}/read", summary="Mark a message as read")
 async def read_message(
     message_id: str,
@@ -532,15 +712,7 @@ async def read_message(
     if user.id in (message.deleted_for_user_ids or []):
         raise HTTPException(status_code=404, detail={"code": "MESSAGE_NOT_FOUND", "message": "Message not found"})
 
-    if not getattr(user, "read_receipts_enabled", True):
-        return {
-            "message": "Read receipts are disabled in your privacy settings",
-            "message_id": message_id,
-            "read": False,
-            "newly_read": False,
-            "read_at": None,
-        }
-
+    send_receipt_event = bool(getattr(user, "read_receipts_enabled", True))
     read_by = list(message.read_by or [])
     newly_read = user.id not in read_by
     read_at = datetime.now(timezone.utc)
@@ -558,22 +730,25 @@ async def read_message(
         message.delivered_timestamps = deliv_ts
         await db.commit()
 
-        await manager.broadcast(
-            message.conversation_id,
-            {
-                "event": "message.read",
-                "data": {
-                    "message_id": message_id,
-                    "user_id": user.id,
-                    "conversation_id": message.conversation_id,
-                    "read_at": read_at,
+        # Always persist read_by in PostgreSQL; only broadcast receipt to sender when enabled.
+        if send_receipt_event:
+            await manager.broadcast(
+                message.conversation_id,
+                {
+                    "event": "message.read",
+                    "data": {
+                        "message_id": message_id,
+                        "user_id": user.id,
+                        "conversation_id": message.conversation_id,
+                        "read_at": read_at,
+                    },
                 },
-            },
-        )
+            )
     return {
         "message": "Message marked as read",
         "message_id": message_id,
         "read": True,
+        "receipt_sent": send_receipt_event,
         "newly_read": newly_read,
         "read_at": read_at if newly_read else (message.read_timestamps or {}).get(user.id),
     }
@@ -708,6 +883,67 @@ async def unpin_message(
     return payload
 
 
+@router.patch("/{message_id}/permissions", summary="Update dynamic permissions on a sent message")
+async def update_message_permissions(
+    message_id: str,
+    payload: MessagePermissionUpdate,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    msg_uuid = parse_uuid(message_id, "message_id")
+    message = (await db.execute(select(Message).where(Message.id == msg_uuid))).scalar_one_or_none()
+    if not message:
+        raise HTTPException(status_code=404, detail={"code": "MESSAGE_NOT_FOUND", "message": "Message not found"})
+    await is_member(db, message.conversation_id, user)
+    if message.sender_id != user.id:
+        raise HTTPException(
+            status_code=403,
+            detail={"code": "FORBIDDEN", "message": "Only the sender can change message permissions"},
+        )
+    if is_deleted_for_everyone(message):
+        raise HTTPException(status_code=400, detail={"code": "MESSAGE_DELETED", "message": "Deleted messages cannot be updated"})
+
+    now = datetime.now(timezone.utc)
+    perm = (
+        await db.execute(select(MessagePermission).where(MessagePermission.message_id == message.id))
+    ).scalar_one_or_none()
+    if not perm:
+        perm = MessagePermission(
+            message_id=message.id,
+            policy_json={"allow_forward": True, "allow_download": True, "allow_save": True},
+            updated_by=user.id,
+            updated_at=now,
+        )
+        db.add(perm)
+
+    policy = dict(perm.policy_json or {"allow_forward": True, "allow_download": True, "allow_save": True})
+    if payload.allow_forward is not None:
+        policy["allow_forward"] = payload.allow_forward
+    if payload.allow_download is not None:
+        policy["allow_download"] = payload.allow_download
+    if payload.allow_save is not None:
+        policy["allow_save"] = payload.allow_save
+    perm.policy_json = policy
+    if payload.expires_in_seconds is not None:
+        new_exp = (now + timedelta(seconds=payload.expires_in_seconds)) if payload.expires_in_seconds > 0 else None
+        perm.expires_at = new_exp
+        message.expires_at = new_exp
+    perm.updated_by = user.id
+    perm.updated_at = now
+
+    await record_security_activity(
+        db,
+        user.id,
+        "message.permissions.updated",
+        "Updated dynamic message permissions",
+        metadata={"message_id": message.id, "conversation_id": message.conversation_id, "policy": policy},
+    )
+    await db.commit()
+    detail = await detailed_message_response(db, message, user.id)
+    await manager.broadcast(message.conversation_id, {"event": "message.permissions_updated", "data": detail})
+    return detail
+
+
 @router.post("/{message_id}/save", status_code=201, summary="Star/save a message for later")
 async def save_message(
     message_id: str,
@@ -721,6 +957,7 @@ async def save_message(
     await is_member(db, message.conversation_id, user)
     if is_deleted_for_everyone(message) or user.id in (message.deleted_for_user_ids or []):
         raise HTTPException(status_code=400, detail={"code": "MESSAGE_DELETED", "message": "Deleted messages cannot be saved"})
+    await enforce_message_action(db, message, user.id, "save")
     existing = (
         await db.execute(
             select(SavedMessage).where(SavedMessage.user_id == user.id, SavedMessage.message_id == message.id)
@@ -761,6 +998,7 @@ async def forward_message(
     await is_member(db, source_msg.conversation_id, user)
     if is_deleted_for_everyone(source_msg) or user.id in (source_msg.deleted_for_user_ids or []):
         raise HTTPException(status_code=400, detail={"code": "MESSAGE_DELETED", "message": "Deleted messages cannot be forwarded"})
+    await enforce_message_action(db, source_msg, user.id, "forward")
 
     target_conv = await is_member(db, payload.target_conversation_id, user)
     return await create_message(

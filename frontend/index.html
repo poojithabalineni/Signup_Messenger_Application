@@ -2,8 +2,23 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>LAN Messenger</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
+    <meta name="description" content="Ocnora Connect — Private Messaging. One Platform. Every Connection." />
+    <meta name="theme-color" content="#111b21" />
+    <meta name="apple-mobile-web-app-title" content="Ocnora Connect" />
+    <link rel="icon" type="image/svg+xml" href="/ocnora-connect-icon.svg" />
+    <link rel="apple-touch-icon" href="/ocnora-connect-icon.svg" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <title>Ocnora Connect — Private Messaging</title>
+    <script>
+      (function () {
+        try {
+          var mode = localStorage.getItem("lan_theme") === "light" ? "light" : "dark";
+          document.documentElement.dataset.theme = mode;
+          document.documentElement.style.colorScheme = mode;
+        } catch (e) {}
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

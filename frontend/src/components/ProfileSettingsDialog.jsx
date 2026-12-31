@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Ban, Check, ImagePlus, KeyRound, Lock, Save, ShieldAlert, Trash2, Upload, User, X } from "lucide-react";
 import api from "../api";
 import Avatar from "./Avatar";
+import ProfilePictureCropper from "./ProfilePictureCropper";
 
 function formatMemberSince(value) {
   if (!value) return "Recently joined";
@@ -20,6 +21,7 @@ export default function ProfileSettingsDialog({ user, onClose, onUpdated }) {
   const [profileBusy, setProfileBusy] = useState(false);
 
   const [file, setFile] = useState(null);
+  const [rawFile, setRawFile] = useState(null);
   const [previewUrl, setPreviewUrl] = useState("");
   const [photoProgress, setPhotoProgress] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -38,6 +40,7 @@ export default function ProfileSettingsDialog({ user, onClose, onUpdated }) {
   const [recoveryBusy, setRecoveryBusy] = useState(false);
   const [sessions, setSessions] = useState([]);
   const [sessionsBusy, setSessionsBusy] = useState(false);
+  const [securityDashboard, setSecurityDashboard] = useState(null);
   const [blockedUsers, setBlockedUsers] = useState([]);
   const [unblockBusyId, setUnblockBusyId] = useState("");
 
@@ -62,9 +65,16 @@ export default function ProfileSettingsDialog({ user, onClose, onUpdated }) {
     api.get("/blocks/")
       .then(({ data }) => setBlockedUsers(data.items || []))
       .catch(() => {});
-    api.get("/auth/sessions")
-      .then(({ data }) => setSessions(data.items || []))
-      .catch(() => {});
+    api.get("/users/me/security")
+      .then(({ data }) => {
+        setSecurityDashboard(data);
+        setSessions(data.sessions || []);
+      })
+      .catch(() => {
+        api.get("/users/me/sessions")
+          .then(({ data }) => setSessions(data.items || []))
+          .catch(() => {});
+      });
   }, []);
 
   useEffect(() => {
@@ -79,6 +89,7 @@ export default function ProfileSettingsDialog({ user, onClose, onUpdated }) {
 
   const cancelPhotoSelection = () => {
     setFile(null);
+    setRawFile(null);
     setPhotoProgress(0);
     if (fileInputRef.current) fileInputRef.current.value = "";
   };
@@ -242,7 +253,12 @@ export default function ProfileSettingsDialog({ user, onClose, onUpdated }) {
                     type="file"
                     accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
                     disabled={busy}
-                    onChange={(event) => { setFile(event.target.files?.[0] || null); setError(""); setNotice(""); }}
+                    onChange={(event) => {
+                      const picked = event.target.files?.[0] || null;
+                      if (picked) setRawFile(picked);
+                      setError("");
+                      setNotice("");
+                    }}
                   />
                 </label>
                 {file && (
@@ -471,9 +487,81 @@ export default function ProfileSettingsDialog({ user, onClose, onUpdated }) {
                 </button>
               )}
             </div>
+            {securityDashboard?.attachment_grants?.length > 0 && (
+              <div className="account-extra-section">
+                <div className="account-extra-header">
+                  <span>Shared attachment access</span>
+                  <small>{securityDashboard.attachment_grants.length} files</small>
+                </div>
+                <div className="blocked-users-list">
+                  {securityDashboard.attachment_grants.slice(0, 6).map((grant) => (
+                    <div key={grant.attachment_id} className="blocked-user-row">
+                      <span>
+                        <strong>{grant.original_filename}</strong>
+                        <small>{grant.revoked ? "Access revoked" : "Active"}</small>
+                      </span>
+                      {!grant.revoked && (
+                        <button
+                          type="button"
+                          className="secondary-button"
+                          disabled={sessionsBusy}
+                          onClick={async () => {
+                            setSessionsBusy(true);
+                            try {
+                              await api.post(`/attachments/${grant.attachment_id}/revoke`);
+                              setSecurityDashboard((curr) => curr ? {
+                                ...curr,
+                                attachment_grants: curr.attachment_grants.map((g) => g.attachment_id === grant.attachment_id ? { ...g, revoked: true } : g),
+                              } : curr);
+                              setNotice("Attachment access revoked.");
+                            } catch {
+                              setError("Could not revoke attachment.");
+                            } finally {
+                              setSessionsBusy(false);
+                            }
+                          }}
+                        >
+                          Revoke
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+            {securityDashboard?.recent_activity?.length > 0 && (
+              <div className="account-extra-section">
+                <div className="account-extra-header">
+                  <span>Recent security activity</span>
+                </div>
+                <div className="blocked-users-list">
+                  {securityDashboard.recent_activity.slice(0, 5).map((act) => (
+                    <div key={act.id} className="blocked-user-row">
+                      <span>
+                        <strong>{act.description}</strong>
+                        <small>{act.event_type}</small>
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         )}
       </section>
+      {rawFile && (
+        <ProfilePictureCropper
+          file={rawFile}
+          onConfirm={(croppedFile) => {
+            setFile(croppedFile);
+            setRawFile(null);
+          }}
+          onCancel={() => {
+            setRawFile(null);
+            if (fileInputRef.current) fileInputRef.current.value = "";
+          }}
+        />
+      )}
     </div>
   );
 }

@@ -50,6 +50,9 @@ services:
     restart: unless-stopped
     ports:
       - "${WEB_HOST_PORT:-5173}:80"
+      - "${WEB_HTTPS_PORT:-5443}:443"
+    volumes:
+      - ./certs:/etc/nginx/certs:ro
     depends_on:
       backend:
         condition: service_healthy

@@ -1,5 +1,7 @@
 import React from "react";
-import { MessageCircle, Sparkles } from "lucide-react";
+import ThemeToggle from "./ThemeToggle";
+import { useTheme } from "../context/ThemeContext";
+import { BRAND } from "../config/brand";
 
 export interface AuthHighlight {
   icon: React.ReactNode;
@@ -8,92 +10,59 @@ export interface AuthHighlight {
 }
 
 export interface AuthLayoutProps {
-  badgeText: string;
-  headline: string;
-  subheadline: string;
-  highlights: AuthHighlight[];
+  badgeText?: string;
+  headline?: string;
+  subheadline?: string;
+  highlights?: AuthHighlight[];
   footerRightText?: string;
   children: React.ReactNode;
 }
 
-export function AuthLayout({
-  badgeText,
-  headline,
-  subheadline,
-  highlights,
-  footerRightText = "PostgreSQL · FastAPI · Secure",
-  children,
-}: AuthLayoutProps) {
+/**
+ * Minimal, centered authentication shell for Ocnora Connect supporting synchronized
+ * global dark/light themes across Sign In, Create Account, Forgot Password, and Recovery.
+ */
+export function AuthLayout({ children }: AuthLayoutProps) {
+  const { dark, toggleTheme } = useTheme();
+
   return (
-    <main className="relative min-h-screen overflow-x-hidden bg-[#070d1a] text-slate-100">
-      {/* Shared ambient dark-navy & soft-blue radial glow */}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none fixed inset-0 bg-[radial-gradient(circle_at_15%_15%,rgba(56,189,248,0.12),transparent_40%),radial-gradient(circle_at_85%_80%,rgba(59,130,246,0.12),transparent_42%)]"
-      />
+    <main className={`wa-auth-page ${dark ? "dark" : "light"} relative min-h-screen overflow-x-hidden px-4 py-12 sm:px-6 flex flex-col items-center justify-center`}>
+      {/* Top-right global theme toggle */}
+      <div className="wa-auth-theme-toggle">
+        <ThemeToggle dark={dark} onToggle={toggleTheme} />
+      </div>
 
-      <div className="relative mx-auto flex min-h-screen max-w-6xl items-center justify-center px-4 py-8 sm:px-6 lg:px-8">
-        <div className="grid w-full overflow-hidden rounded-3xl border border-slate-800/90 bg-[#0b1324]/95 shadow-[0_24px_80px_rgba(2,6,23,0.75)] backdrop-blur-xl transition-all duration-300 lg:grid-cols-12">
-          {/* Shared Left Brand Panel */}
-          <aside className="relative flex flex-col justify-between bg-gradient-to-br from-[#0c1a36] via-[#0e2247] to-[#0a152b] p-8 text-slate-100 lg:col-span-5 lg:p-10">
-            <div
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-0 opacity-20 [background-image:radial-gradient(rgba(148,163,184,0.45)_1px,transparent_1px)] [background-size:20px_20px]"
-            />
+      <div className="w-full max-w-[460px]">
+        {/* Official Ocnora Connect Brand Header */}
+        <header className="mb-6 flex flex-col items-center text-center">
+          <img
+            src="/ocnora-connect-icon.svg"
+            alt={BRAND.name}
+            className="mb-3 h-12 w-12 rounded-2xl shadow-lg"
+          />
+          <h1 className="wa-auth-title text-xl font-semibold tracking-tight">
+            {BRAND.name}
+          </h1>
+          <p className="wa-auth-subtitle mt-0.5 text-xs font-medium">
+            {BRAND.description}
+          </p>
+          <p className="mt-1 text-xs font-semibold text-[#00a884]">
+            {BRAND.tagline}
+          </p>
+          <p className="wa-auth-subtitle mt-1 text-[11px] tracking-wide opacity-85">
+            {BRAND.pillars}
+          </p>
+        </header>
 
-            <div className="relative z-10">
-              <div className="inline-flex items-center gap-3">
-                <span className="grid h-10 w-10 place-items-center rounded-xl border border-sky-400/30 bg-sky-500/15 text-sky-300 shadow-inner shadow-sky-400/10">
-                  <MessageCircle size={20} className="fill-sky-400/20" />
-                </span>
-                <div>
-                  <span className="block text-base font-bold tracking-tight text-white">
-                    LAN Messenger
-                  </span>
-                  <span className="block text-[11px] font-medium tracking-wider text-sky-300/80 uppercase">
-                    Secure Messaging
-                  </span>
-                </div>
-              </div>
+        {/* Centered Auth Card */}
+        <section className="wa-auth-card rounded-2xl p-6 sm:p-8">
+          {children}
+        </section>
 
-              <div className="mt-10 space-y-4">
-                <div className="inline-flex items-center gap-2 rounded-full border border-sky-400/25 bg-sky-400/10 px-3 py-1 text-[11px] font-semibold tracking-wider text-sky-300 uppercase">
-                  <Sparkles size={12} />
-                  {badgeText}
-                </div>
-
-                <h1 className="text-3xl font-bold tracking-tight text-white sm:text-4xl">
-                  {headline}
-                </h1>
-                <p className="text-sm leading-relaxed text-slate-300/85">
-                  {subheadline}
-                </p>
-              </div>
-
-              <div className="mt-8 space-y-3.5 border-t border-slate-700/50 pt-7 text-xs text-slate-300">
-                {highlights.map((item) => (
-                  <div key={item.title} className="flex items-start gap-3">
-                    <span className="mt-0.5 shrink-0 text-sky-400">{item.icon}</span>
-                    <div>
-                      <p className="font-semibold text-slate-100">{item.title}</p>
-                      <p className="text-slate-400">{item.description}</p>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            <footer className="relative z-10 mt-10 flex items-center justify-between border-t border-slate-700/40 pt-5 text-[11px] text-slate-400">
-              <span>© {new Date().getFullYear()} LAN Messenger</span>
-              <span>{footerRightText}</span>
-            </footer>
-          </aside>
-
-          {/* Shared Right Form Container */}
-          <section className="flex flex-col justify-center p-6 sm:p-10 lg:col-span-7">
-            <div className="mx-auto w-full max-w-lg">{children}</div>
-          </section>
-        </div>
+        <footer className="wa-auth-footer mt-5 text-center text-[11px] space-y-1">
+          <p>{BRAND.securityNote}</p>
+          <p>© {new Date().getFullYear()} {BRAND.name} · {BRAND.company}</p>
+        </footer>
       </div>
     </main>
   );

@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { CalendarClock, FilePlus2, Mic, Pause, Play, Send, Square, Trash2, X } from "lucide-react";
+import { CalendarClock, Camera, FilePlus2, Image, Lock, MapPin, Mic, Pause, Play, Plus, Send, Smile, Square, Trash2, X } from "lucide-react";
+import StickerPicker from "./StickerPicker";
+import CameraCaptureDialog from "./CameraCaptureDialog";
 import Avatar from "./Avatar";
 import EmojiPicker from "./EmojiPicker";
 
@@ -41,12 +43,36 @@ export default function MessageComposer({
   onCancelEdit,
   onUpload,
   onSendVoice,
+  onSendSticker,
   onOpenSchedule,
+  onOpenLocation,
+  permissions,
+  onPermissionsChange,
+  onCancelUpload,
   upload,
   disabled = false,
 }) {
   const [emojiOpen, setEmojiOpen] = useState(false);
+  const [pickerTab, setPickerTab] = useState("emoji"); // emoji | stickers
+  const [permOpen, setPermOpen] = useState(false);
+  const [policyMode, setPolicyMode] = useState("standard");
+  const [attachMenuOpen, setAttachMenuOpen] = useState(false);
+  const [cameraOpen, setCameraOpen] = useState(false);
   const [pendingFile, setPendingFile] = useState(null);
+  const mediaFileRef = useRef(null);
+  const attachWrapRef = useRef(null);
+  const hasText = Boolean(draft.trim());
+
+  useEffect(() => {
+    if (!attachMenuOpen) return undefined;
+    const onOutside = (e) => {
+      if (attachWrapRef.current && !attachWrapRef.current.contains(e.target)) {
+        setAttachMenuOpen(false);
+      }
+    };
+    document.addEventListener("pointerdown", onOutside);
+    return () => document.removeEventListener("pointerdown", onOutside);
+  }, [attachMenuOpen]);
   const [previewUrl, setPreviewUrl] = useState("");
   const [recording, setRecording] = useState(false);
   const [recordingPaused, setRecordingPaused] = useState(false);
@@ -329,12 +355,109 @@ export default function MessageComposer({
 
   return (
     <>
-      {emojiOpen && <div className="emoji-popover"><EmojiPicker onSelect={appendEmoji} onClose={() => setEmojiOpen(false)} /></div>}
+      {emojiOpen && (
+        <div className="wa-combined-picker" role="dialog" aria-label="Emoji and Stickers">
+          <div className="wa-combined-picker-tabs">
+            <button type="button" className={`filter-tab ${pickerTab === "emoji" ? "active" : ""}`} onClick={() => setPickerTab("emoji")}>Emoji</button>
+            <button type="button" className={`filter-tab ${pickerTab === "stickers" ? "active" : ""}`} onClick={() => setPickerTab("stickers")}>Stickers</button>
+            <button type="button" className="icon-button" onClick={() => setEmojiOpen(false)} aria-label="Close picker" style={{ marginLeft: "auto", width: 26, height: 26 }}><X size={15} /></button>
+          </div>
+          {pickerTab === "emoji" ? (
+            <EmojiPicker onSelect={appendEmoji} onClose={() => setEmojiOpen(false)} />
+          ) : (
+            <StickerPicker
+              onClose={() => setEmojiOpen(false)}
+              onSelect={(stickerToken) => {
+                if (onSendSticker) onSendSticker(stickerToken);
+                else onDraftChange?.(stickerToken);
+                setEmojiOpen(false);
+              }}
+            />
+          )}
+        </div>
+      )}
       <div className="composer-shell">
         {replyTo && <div className="composer-context"><span><b>Replying to</b><small>{replyTo.sender?.full_name || replyTo.content || "Message"}</small></span><button type="button" onClick={onClearReply} aria-label="Cancel reply"><X size={15} /></button></div>}
         {editing && <div className="composer-context editing-context"><span><b>Editing message</b><small>Update the message and send to save</small></span><button type="button" onClick={onCancelEdit} aria-label="Cancel editing"><X size={15} /></button></div>}
-        {upload && <div className="upload-progress"><span>Sending {upload.name}</span><progress max="100" value={upload.progress} /><b>{upload.progress}%</b></div>}
+        {upload && (
+          <div className="upload-progress">
+            <span>Sending {upload.name}</span>
+            <progress max="100" value={upload.progress} />
+            <b>{upload.progress}%</b>
+            {onCancelUpload && (
+              <button type="button" onClick={onCancelUpload} aria-label="Cancel upload" title="Cancel upload">
+                <X size={14} />
+              </button>
+            )}
+          </div>
+        )}
         {voiceError && <div className="composer-context voice-error-banner"><span><b>Voice message</b><small>{voiceError}</small></span><button type="button" onClick={() => setVoiceError("")} aria-label="Dismiss voice error"><X size={15} /></button></div>}
+        {permOpen && permissions && (
+          <div className="composer-context permissions-popover policy-preset-popover" role="region" aria-label="Attachment access">
+            <div className="policy-preset-header">
+              <span><Lock size={13} style={{ display: "inline", verticalAlign: "-2px", marginRight: 5 }} />Attachment access</span>
+              <button type="button" onClick={() => setPermOpen(false)} aria-label="Close attachment access"><X size={15} /></button>
+            </div>
+            <div className="policy-preset-grid">
+              <button
+                type="button"
+                className={`policy-preset-btn ${policyMode === "standard" ? "active" : ""}`}
+                onClick={() => {
+                  setPolicyMode("standard");
+                  onPermissionsChange?.({ allow_forward: true, allow_save: true, allow_download: true });
+                }}
+              >
+                Standard sharing
+              </button>
+              <button
+                type="button"
+                className={`policy-preset-btn ${policyMode === "in_app" ? "active" : ""}`}
+                onClick={() => {
+                  setPolicyMode("in_app");
+                  onPermissionsChange?.({ allow_forward: false, allow_save: false, allow_download: false });
+                }}
+              >
+                In-app only
+              </button>
+              <button
+                type="button"
+                className={`policy-preset-btn ${policyMode === "view_only" ? "active" : ""}`}
+                onClick={() => {
+                  setPolicyMode("view_only");
+                  onPermissionsChange?.({ allow_forward: false, allow_save: false, allow_download: false });
+                }}
+              >
+                View only
+              </button>
+              <button
+                type="button"
+                className={`policy-preset-btn ${policyMode === "custom" ? "active" : ""}`}
+                onClick={() => {
+                  setPolicyMode("custom");
+                  onPermissionsChange?.({ allow_forward: false, allow_save: true, allow_download: false });
+                }}
+              >
+                Custom access
+              </button>
+            </div>
+            {policyMode === "custom" && (
+              <div className="policy-custom-checks">
+                <label><input type="checkbox" checked={permissions.allow_forward} onChange={(e) => onPermissionsChange?.({ ...permissions, allow_forward: e.target.checked })} /> In-app forward</label>
+                <label><input type="checkbox" checked={permissions.allow_save} onChange={(e) => onPermissionsChange?.({ ...permissions, allow_save: e.target.checked })} /> Save to vault</label>
+                <label><input type="checkbox" checked={permissions.allow_download} onChange={(e) => onPermissionsChange?.({ ...permissions, allow_download: e.target.checked })} /> Download to device</label>
+              </div>
+            )}
+            <small className="policy-note">
+              {policyMode === "standard"
+                ? "Recipients can forward in-app, save to their vault, and download the file to their device."
+                : policyMode === "in_app"
+                  ? "Normal in-app viewing and playback allowed via /preview. Forwarding, vault saving, and device download are blocked."
+                  : policyMode === "view_only"
+                    ? "Read-only inline preview only. No download, vault save, or forwarding controls provided (screenshots cannot be prevented)."
+                    : "Custom rules apply inside Ocnora Connect. If device download is enabled, recipients can still share the downloaded file externally."}
+            </small>
+          </div>
+        )}
         {recording ? (
           <div className={`composer voice-recording-bar${recordingPaused ? " is-paused" : ""}`} role="status" aria-live="polite">
             <span className="voice-rec-dot" aria-hidden="true" />
@@ -379,50 +502,125 @@ export default function MessageComposer({
             </button>
           </div>
         ) : (
-        <form className="composer" onSubmit={onSend}>
-          <input ref={fileRef} type="file" accept={supportedFiles} hidden onChange={(event) => setPendingFile(event.target.files?.[0] || null)} />
-          <button type="button" className="composer-tool" disabled={disabled} title="Attach a file" aria-label="Attach a file" onClick={() => fileRef.current?.click()}><FilePlus2 size={19} /></button>
-          <button type="button" className="composer-tool emoji-trigger" disabled={disabled} title="Choose emoji" aria-label="Choose emoji" onClick={() => setEmojiOpen((open) => !open)}>☺</button>
-          <textarea
-            ref={textRef}
-            value={draft}
-            disabled={disabled}
-            onChange={(event) => onDraftChange(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Enter" && !event.shiftKey) {
-                event.preventDefault();
-                event.currentTarget.form?.requestSubmit();
-              }
-            }}
-            placeholder={disabled ? "Messaging unavailable" : "Write a message…"}
-            rows={1}
-            aria-label="Message"
-          />
-          <span className="composer-hint">↵ send · ⇧↵ new line</span>
-          <button
-            type="button"
-            className="composer-tool voice-mic-btn"
-            disabled={disabled || startingRecording || sendingVoice || connection !== "connected"}
-            onClick={startRecording}
-            title={startingRecording ? "Requesting microphone access" : "Record a voice message"}
-            aria-label="Record voice message"
-          >
-            {startingRecording ? <span className="voice-mic-loading" aria-hidden="true" /> : <Mic size={18} />}
-          </button>
-          <button
-            type="button"
-            className="composer-tool"
-            disabled={disabled || Boolean(editing) || !draft.trim()}
-            onClick={() => onOpenSchedule?.()}
-            title="Schedule message"
-            aria-label="Schedule message"
-          >
-            <CalendarClock size={18} />
-          </button>
-          <button className="send-button" type="submit" disabled={disabled || !draft.trim() || connection !== "connected"} title={connection === "connected" ? "Send message" : "Waiting for connection"} aria-label="Send message"><Send size={17} /></button>
+        <form className="composer wa-clean-composer" onSubmit={onSend} style={{ position: "relative" }}>
+          <input ref={fileRef} type="file" accept={supportedFiles} hidden onChange={(event) => { setPendingFile(event.target.files?.[0] || null); setAttachMenuOpen(false); }} />
+          <input ref={mediaFileRef} type="file" accept="image/*,video/*" hidden onChange={(event) => { setPendingFile(event.target.files?.[0] || null); setAttachMenuOpen(false); }} />
+
+          <div ref={attachWrapRef} style={{ position: "relative", flexShrink: 0 }}>
+            <button
+              type="button"
+              className="composer-tool wa-plus-btn"
+              disabled={disabled}
+              title="Add attachment or action"
+              aria-label="Open attachment menu"
+              aria-expanded={attachMenuOpen}
+              onClick={() => setAttachMenuOpen((o) => !o)}
+            >
+              <Plus size={21} style={{ transform: attachMenuOpen ? "rotate(45deg)" : "none", transition: "transform 160ms ease" }} />
+            </button>
+            {attachMenuOpen && (
+              <div className="wa-attach-sheet" role="menu" aria-label="Attachment options" onClick={(e) => e.stopPropagation()}>
+                <button type="button" role="menuitem" onClick={() => { setAttachMenuOpen(false); fileRef.current?.click(); }}>
+                  <span className="wa-attach-icon" style={{ background: "#7c3aed" }}><FilePlus2 size={18} /></span>
+                  <span>Documents</span>
+                </button>
+                <button type="button" role="menuitem" onClick={() => { setAttachMenuOpen(false); mediaFileRef.current?.click(); }}>
+                  <span className="wa-attach-icon" style={{ background: "#2563eb" }}><Image size={18} /></span>
+                  <span>Photos &amp; Videos</span>
+                </button>
+                <button type="button" role="menuitem" onClick={() => { setAttachMenuOpen(false); setCameraOpen(true); }}>
+                  <span className="wa-attach-icon" style={{ background: "#e11d48" }}><Camera size={18} /></span>
+                  <span>Camera</span>
+                </button>
+                <button type="button" role="menuitem" onClick={() => { setAttachMenuOpen(false); onOpenLocation?.(); }}>
+                  <span className="wa-attach-icon" style={{ background: "#00a884" }}><MapPin size={18} /></span>
+                  <span>Location</span>
+                </button>
+                <button type="button" role="menuitem" disabled={Boolean(editing) || !hasText} onClick={() => { setAttachMenuOpen(false); onOpenSchedule?.(); }}>
+                  <span className="wa-attach-icon" style={{ background: "#d97706" }}><CalendarClock size={18} /></span>
+                  <span>Schedule</span>
+                </button>
+                <button type="button" role="menuitem" disabled={Boolean(editing)} onClick={() => { setAttachMenuOpen(false); setPermOpen((o) => !o); }}>
+                  <span className="wa-attach-icon" style={{ background: "#475569" }}><Lock size={18} /></span>
+                  <span>Permissions</span>
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className="wa-input-pill">
+            <button
+              type="button"
+              className="composer-tool wa-emoji-btn"
+              disabled={disabled}
+              title="Emoji & Stickers"
+              aria-label="Open emoji and stickers"
+              onClick={() => setEmojiOpen((open) => !open)}
+            >
+              <Smile size={20} />
+            </button>
+            <textarea
+              ref={textRef}
+              value={draft}
+              disabled={disabled}
+              onChange={(event) => onDraftChange(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && !event.shiftKey) {
+                  event.preventDefault();
+                  event.currentTarget.form?.requestSubmit();
+                }
+              }}
+              placeholder={disabled ? "Messaging unavailable" : "Message"}
+              rows={1}
+              aria-label="Message"
+            />
+          </div>
+
+          {!hasText && (
+            <button
+              type="button"
+              className="composer-tool wa-cam-btn"
+              disabled={disabled}
+              title="Open camera"
+              aria-label="Open camera"
+              onClick={() => { setAttachMenuOpen(false); setCameraOpen(true); }}
+            >
+              <Camera size={20} />
+            </button>
+          )}
+
+          {hasText ? (
+            <button
+              className="send-button wa-action-circle"
+              type="submit"
+              disabled={disabled || connection !== "connected"}
+              title={connection === "connected" ? "Send message" : "Waiting for connection"}
+              aria-label="Send message"
+            >
+              <Send size={17} />
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="send-button wa-action-circle voice-mic-btn"
+              disabled={disabled || startingRecording || sendingVoice || connection !== "connected"}
+              onClick={startRecording}
+              title={startingRecording ? "Requesting microphone access" : "Record a voice message"}
+              aria-label="Record voice message"
+            >
+              {startingRecording ? <span className="voice-mic-loading" aria-hidden="true" /> : <Mic size={19} />}
+            </button>
+          )}
         </form>
         )}
       </div>
+      {cameraOpen && (
+        <CameraCaptureDialog
+          onSendFile={(file) => onUpload(file)}
+          onClose={() => setCameraOpen(false)}
+          onFallbackUpload={() => mediaFileRef.current?.click()}
+        />
+      )}
       {pendingFile && (
         <div className="modal-backdrop" role="presentation" onClick={closeFilePreview}>
           <section className="file-preview-modal" role="dialog" aria-modal="true" aria-labelledby="file-preview-title" onClick={(event) => event.stopPropagation()}>

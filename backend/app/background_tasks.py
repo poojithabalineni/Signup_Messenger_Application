@@ -1,6 +1,6 @@
 import asyncio
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from fastapi import HTTPException
@@ -8,8 +8,9 @@ from sqlalchemy import delete, select, text, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import settings
 from app.database import AsyncSessionLocal
-from app.models import Attachment, Conversation, Message, ScheduledMessage, User
+from app.models import Attachment, CallRecord, CheckIn, CheckInRecipient, Conversation, ConversationEvent, Message, Notification, ScheduledMessage, User
 from app.routers.attachments import safe_stored_path
 from app.routers.blocks import ensure_not_blocked_in_conversation
 from app.routers.messages import create_message
@@ -172,6 +173,42 @@ async def dispatch_due_scheduled_messages(db: AsyncSession) -> int:
 _DISAPPEARING_CLEANUP_LOCK_ID = 84729103
 
 
+async def process_overdue_check_ins(db: AsyncSession) -> int:
+    """Escalate overdue safety check-ins idempotently, notifying each selected recipient at most once."""
+    now = datetime.now(timezone.utc)
+    overdue_items = (
+        await db.execute(
+            select(CheckIn).where(CheckIn.status == "active", CheckIn.deadline_at <= now)
+        )
+    ).scalars().all()
+    notified_count = 0
+    for item in overdue_items:
+        item.status = "overdue"
+        recips = (
+            await db.execute(
+                select(CheckInRecipient).where(
+                    CheckInRecipient.check_in_id == item.id,
+                    CheckInRecipient.notified_at.is_(None),
+                )
+            )
+        ).scalars().all()
+        for r in recips:
+            r.notified_at = now
+            db.add(
+                Notification(
+                    user_id=r.recipient_id,
+                    title="Safety Check-in Overdue",
+                    body=f"A trusted contact missed their check-in deadline: {item.title}",
+                    notification_type="safety_alert",
+                    created_at=now,
+                )
+            )
+            notified_count += 1
+    if overdue_items:
+        await db.commit()
+    return notified_count
+
+
 async def _disappearing_cleanup_loop():
     while True:
         try:
@@ -205,15 +242,190 @@ async def _disappearing_cleanup_loop():
         await asyncio.sleep(10)
 
 
+async def dispatch_due_timeline_events(db: AsyncSession) -> int:
+    """Trigger due timeline events and reminders exactly once, even when clients are offline."""
+    now = datetime.now(timezone.utc)
+    fired = 0
+
+    # 1. Process pre-event reminders
+    reminder_rows = (
+        await db.execute(
+            select(ConversationEvent).where(
+                ConversationEvent.status == "confirmed",
+                ConversationEvent.reminder_minutes_before.is_not(None),
+                ConversationEvent.reminded_at.is_(None),
+                ConversationEvent.triggered_at.is_(None),
+            )
+        )
+    ).scalars().all()
+
+    for evt in reminder_rows:
+        evt_at = evt.event_at if evt.event_at.tzinfo else evt.event_at.replace(tzinfo=timezone.utc)
+        remind_at = evt_at - timedelta(minutes=evt.reminder_minutes_before or 0)
+        if remind_at > now or evt_at <= now:
+            continue
+        claim = await db.execute(
+            update(ConversationEvent)
+            .where(ConversationEvent.id == evt.id, ConversationEvent.reminded_at.is_(None))
+            .values(reminded_at=now, updated_at=now)
+        )
+        await db.commit()
+        if claim.rowcount != 1:
+            continue
+        conv = (await db.execute(select(Conversation).where(Conversation.id == evt.conversation_id))).scalar_one_or_none()
+        if not conv:
+            continue
+        msg = Message(
+            conversation_id=conv.id,
+            sender_id=evt.created_by,
+            message_type="system",
+            content=f"⏰ Reminder: '{evt.title}' starts in {evt.reminder_minutes_before} min ({evt_at.strftime('%Y-%m-%d %H:%M UTC')}).",
+            read_by=[],
+            delivered_to=[str(p) for p in (conv.participants or [])],
+            created_at=now,
+            updated_at=now,
+        )
+        db.add(msg)
+        conv.last_message_id = msg.id
+        conv.last_message_at = now
+        await db.commit()
+        await db.refresh(msg)
+        from app.routers.messages import detailed_message_response
+
+        await manager.broadcast(conv.id, {"event": "message.received", "data": await detailed_message_response(db, msg)})
+
+    # 2. Trigger events that have reached their scheduled time
+    due_rows = (
+        await db.execute(
+            select(ConversationEvent).where(
+                ConversationEvent.status.in_(["confirmed"]),
+                ConversationEvent.triggered_at.is_(None),
+                ConversationEvent.event_at <= now,
+            ).order_by(ConversationEvent.event_at.asc())
+        )
+    ).scalars().all()
+
+    for evt in due_rows:
+        claim = await db.execute(
+            update(ConversationEvent)
+            .where(
+                ConversationEvent.id == evt.id,
+                ConversationEvent.triggered_at.is_(None),
+                ConversationEvent.status == "confirmed",
+            )
+            .values(triggered_at=now, status="due", updated_at=now)
+        )
+        await db.commit()
+        if claim.rowcount != 1:
+            continue
+
+        conv = (await db.execute(select(Conversation).where(Conversation.id == evt.conversation_id))).scalar_one_or_none()
+        if not conv:
+            continue
+        participants = [str(p) for p in (conv.participants or [])]
+        notice = f"🔔 Event due now: {evt.title}"
+        if evt.description:
+            notice += f" — {evt.description}"
+        msg = Message(
+            conversation_id=conv.id,
+            sender_id=evt.created_by,
+            message_type="system",
+            content=notice,
+            read_by=[],
+            delivered_to=participants,
+            created_at=now,
+            updated_at=now,
+        )
+        db.add(msg)
+        await db.flush()
+        conv.last_message_id = msg.id
+        conv.last_message_at = now
+        conv.updated_at = now
+
+        if evt.linked_message_id:
+            linked = (await db.execute(select(Message).where(Message.id == evt.linked_message_id))).scalar_one_or_none()
+            if linked:
+                evt_dt = evt.event_at if evt.event_at.tzinfo else evt.event_at.replace(tzinfo=timezone.utc)
+                linked.content = f"🔔 [EXPIRED] {evt.event_type.title()}: {evt.title} — {evt_dt.strftime('%Y-%m-%d %H:%M UTC')}"
+                linked.is_pinned = False
+                linked.pinned_at = None
+                linked.updated_at = now
+
+        for pid in participants:
+            db.add(
+                Notification(
+                    user_id=pid,
+                    title=f"Event Due: {evt.title}",
+                    body=evt.description or f"Scheduled event '{evt.title}' has reached its time.",
+                    notification_type="timeline_event",
+                    created_at=now,
+                )
+            )
+        await db.commit()
+        await db.refresh(msg)
+        fired += 1
+
+        from app.routers.messages import detailed_message_response
+        from app.routers.timeline import _serialize_event
+
+        msg_payload = await detailed_message_response(db, msg)
+        evt_fresh = (await db.execute(select(ConversationEvent).where(ConversationEvent.id == evt.id))).scalar_one_or_none()
+        await manager.broadcast(conv.id, {"event": "message.received", "data": msg_payload})
+        if evt_fresh:
+            await manager.broadcast(conv.id, {"event": "timeline.updated", "data": await _serialize_event(db, evt_fresh)})
+
+    return fired
+
+
+async def expire_ringing_calls(db: AsyncSession) -> int:
+    """Transition unanswered ringing calls past timeout to 'missed' exactly once and emit notices."""
+    cutoff = datetime.now(timezone.utc) - timedelta(seconds=settings.call_ring_timeout_seconds)
+    stale_calls = (
+        await db.execute(
+            select(CallRecord).where(
+                CallRecord.status.in_(["initiating", "ringing"]),
+                CallRecord.started_at <= cutoff,
+            )
+        )
+    ).scalars().all()
+    if not stale_calls:
+        return 0
+
+    from app.routers.calls import _serialize_call, record_missed_call_notice
+
+    expired_count = 0
+    now = datetime.now(timezone.utc)
+    for rec in stale_calls:
+        claim = await db.execute(
+            update(CallRecord)
+            .where(CallRecord.id == rec.id, CallRecord.status.in_(["initiating", "ringing"]))
+            .values(status="missed", ended_at=now)
+        )
+        await db.commit()
+        if claim.rowcount != 1:
+            continue
+        await db.refresh(rec)
+        await record_missed_call_notice(db, rec)
+        serialized = await _serialize_call(db, rec, rec.caller_id)
+        await manager.send_to_user_global(rec.caller_id, {"event": "call.ended", "data": serialized})
+        await manager.send_to_user_global(rec.callee_id, {"event": "call.ended", "data": serialized})
+        expired_count += 1
+    return expired_count
+
+
 async def _scheduled_messages_loop():
     while True:
         try:
             async with AsyncSessionLocal() as db:
                 await dispatch_due_scheduled_messages(db)
+            async with AsyncSessionLocal() as db:
+                await dispatch_due_timeline_events(db)
+            async with AsyncSessionLocal() as db:
+                await expire_ringing_calls(db)
         except asyncio.CancelledError:
             break
         except Exception:
-            logger.exception("Error in scheduled messages loop")
+            logger.exception("Error in scheduled messages/events/calls loop")
         await asyncio.sleep(5)
 
 
