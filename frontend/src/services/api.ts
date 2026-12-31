@@ -29,6 +29,49 @@ api.interceptors.request.use((config) => {
   return config;
 });
 
+let refreshPromise: Promise<string | null> | null = null;
+
+api.interceptors.response.use(
+  (response) => response,
+  async (error: AxiosError) => {
+    const original = error.config as (typeof error.config & { _retry?: boolean }) | undefined;
+    if (
+      error.response?.status === 401
+      && original
+      && !original._retry
+      && !original.url?.includes("/auth/login")
+      && !original.url?.includes("/auth/refresh")
+    ) {
+      original._retry = true;
+      const refreshToken = localStorage.getItem("lan_refresh_token");
+      if (refreshToken) {
+        if (!refreshPromise) {
+          refreshPromise = axios
+            .post(`${API_BASE_URL}/auth/refresh`, { refresh_token: refreshToken })
+            .then(({ data }) => {
+              localStorage.setItem("lan_access_token", data.access_token);
+              if (data.refresh_token) localStorage.setItem("lan_refresh_token", data.refresh_token);
+              return data.access_token as string;
+            })
+            .catch(() => {
+              ["lan_access_token", "lan_refresh_token", "lan_user"].forEach((k) => localStorage.removeItem(k));
+              return null;
+            })
+            .finally(() => {
+              refreshPromise = null;
+            });
+        }
+        const nextToken = await refreshPromise;
+        if (nextToken && original.headers) {
+          original.headers.Authorization = `Bearer ${nextToken}`;
+          return api(original);
+        }
+      }
+    }
+    return Promise.reject(error);
+  }
+);
+
 /**
  * Extracts a safe, user-readable error message from an Axios error
  * without exposing internal stack traces or database details.

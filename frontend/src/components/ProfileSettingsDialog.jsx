@@ -36,6 +36,8 @@ export default function ProfileSettingsDialog({ user, onClose, onUpdated }) {
   const [recoveryCount, setRecoveryCount] = useState(null);
   const [recoveryCodes, setRecoveryCodes] = useState([]);
   const [recoveryBusy, setRecoveryBusy] = useState(false);
+  const [sessions, setSessions] = useState([]);
+  const [sessionsBusy, setSessionsBusy] = useState(false);
   const [blockedUsers, setBlockedUsers] = useState([]);
   const [unblockBusyId, setUnblockBusyId] = useState("");
 
@@ -59,6 +61,9 @@ export default function ProfileSettingsDialog({ user, onClose, onUpdated }) {
       .catch(() => {});
     api.get("/blocks/")
       .then(({ data }) => setBlockedUsers(data.items || []))
+      .catch(() => {});
+    api.get("/auth/sessions")
+      .then(({ data }) => setSessions(data.items || []))
       .catch(() => {});
   }, []);
 
@@ -404,6 +409,66 @@ export default function ProfileSettingsDialog({ user, onClose, onUpdated }) {
                 <div className="recovery-codes-grid" role="region" aria-label="Generated backup recovery codes">
                   {recoveryCodes.map((code) => <code key={code}>{code}</code>)}
                 </div>
+              )}
+            </div>
+            <div className="account-extra-section">
+              <div className="account-extra-header">
+                <span>Active sessions</span>
+                <small>{sessions.length} active</small>
+              </div>
+              {sessions.length === 0 ? (
+                <p className="account-extra-hint">No active sessions found.</p>
+              ) : (
+                <div className="blocked-users-list">
+                  {sessions.map((sess) => (
+                    <div key={sess.id} className="blocked-user-row">
+                      <span>
+                        <strong>{sess.ip_address || "Unknown IP"}</strong>
+                        <small>{(sess.user_agent || "Browser session").slice(0, 48)}</small>
+                      </span>
+                      <button
+                        type="button"
+                        className="secondary-button"
+                        disabled={sessionsBusy}
+                        onClick={async () => {
+                          setSessionsBusy(true);
+                          try {
+                            await api.delete(`/auth/sessions/${sess.id}`);
+                            setSessions((curr) => curr.filter((s) => s.id !== sess.id));
+                            setNotice("Session revoked.");
+                          } catch {
+                            setError("Could not revoke session.");
+                          } finally {
+                            setSessionsBusy(false);
+                          }
+                        }}
+                      >
+                        Revoke
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+              {sessions.length > 1 && (
+                <button
+                  type="button"
+                  className="remove-photo"
+                  disabled={sessionsBusy}
+                  onClick={async () => {
+                    setSessionsBusy(true);
+                    try {
+                      await api.delete("/auth/sessions");
+                      setSessions([]);
+                      setNotice("All sessions signed out.");
+                    } catch {
+                      setError("Could not sign out all sessions.");
+                    } finally {
+                      setSessionsBusy(false);
+                    }
+                  }}
+                >
+                  Log out of all sessions
+                </button>
               )}
             </div>
           </div>

@@ -185,6 +185,7 @@ export default function Messenger({ user, onLogout, onUserUpdate }) {
     }
     let active = true;
     let retryTimer;
+    let heartbeatTimer;
     let retryDelay = 900;
     let socket;
     setMessages([]);
@@ -213,15 +214,36 @@ export default function Messenger({ user, onLogout, onUserUpdate }) {
       }
       if (!active) return;
 
-      const token = localStorage.getItem("lan_access_token");
-      const protocol = location.protocol === "https:" ? "wss:" : "ws:";
-      socket = new WebSocket(`${protocol}//${location.host}/ws/chat/${selected.id}?token=${encodeURIComponent(token)}`);
+      let wsUrl;
+      try {
+        const { data: ticketRes } = await api.post(`/auth/ws-ticket?conversation_id=${encodeURIComponent(selected.id)}`);
+        if (!active) return;
+        const protocol = location.protocol === "https:" ? "wss:" : "ws:";
+        wsUrl = `${protocol}//${location.host}/ws/chat/${selected.id}?ticket=${encodeURIComponent(ticketRes.ticket)}`;
+      } catch {
+        if (active) {
+          setConnection("reconnecting");
+          retryTimer = setTimeout(() => {
+            retryDelay = Math.min(retryDelay * 2, 10000);
+            connect();
+          }, retryDelay);
+        }
+        return;
+      }
+
+      socket = new WebSocket(wsUrl);
       socketRef.current = socket;
       setConnection("connecting");
 
       socket.onopen = () => {
         retryDelay = 900;
         if (active) setConnection("connected");
+        clearInterval(heartbeatTimer);
+        heartbeatTimer = setInterval(() => {
+          if (socket.readyState === WebSocket.OPEN) {
+            socket.send(JSON.stringify({ event: "ping", data: {} }));
+          }
+        }, 30000);
       };
       socket.onmessage = (event) => {
         let payload;
@@ -232,6 +254,15 @@ export default function Messenger({ user, onLogout, onUserUpdate }) {
           return;
         }
         const data = payload.data || {};
+        if (payload.event === "pong") {
+          return;
+        }
+        if (payload.event === "message.ack" && data.client_message_id) {
+          const timer = pendingMessageTimers.current.get(data.client_message_id);
+          if (timer) clearTimeout(timer);
+          pendingMessageTimers.current.delete(data.client_message_id);
+          return;
+        }
         if (payload.event === "message.received") {
           setMessages((current) => uniqueMessage(current, data));
           if (data.client_message_id) {
@@ -360,6 +391,7 @@ export default function Messenger({ user, onLogout, onUserUpdate }) {
         }
       };
       socket.onclose = () => {
+        clearInterval(heartbeatTimer);
         if (!active) return;
         setConnection("reconnecting");
         pendingMessageTimers.current.forEach((timer) => clearTimeout(timer));
@@ -381,6 +413,7 @@ export default function Messenger({ user, onLogout, onUserUpdate }) {
     return () => {
       active = false;
       clearTimeout(retryTimer);
+      clearInterval(heartbeatTimer);
       clearTimeout(typingTimer.current);
       socket?.close();
       socketRef.current = null;

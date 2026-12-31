@@ -6,9 +6,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from typing import Optional
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -16,6 +16,7 @@ from app.config import settings
 from app.database import get_db
 from app.exceptions import AttachmentUploadError
 from app.models import Attachment, Message, User
+from app.routers.auth import _client_ip, _enforce_rate_limit
 from app.routers.blocks import ensure_not_blocked_in_conversation
 from app.routers.conversations import is_member
 from app.routers.messages import create_message
@@ -167,6 +168,20 @@ async def store_attachment(
     if duration_seconds is not None and (duration_seconds < 0 or duration_seconds > 3600):
         raise HTTPException(status_code=400, detail={"code": "INVALID_DURATION", "message": "Voice duration must be between 0 and 3600 seconds"})
 
+    used_bytes = (
+        await db.execute(
+            select(func.coalesce(func.sum(Attachment.file_size), 0)).where(
+                Attachment.sender_id == user.id,
+                Attachment.deleted_at.is_(None),
+            )
+        )
+    ).scalar_one()
+    if used_bytes >= settings.user_storage_quota_bytes:
+        raise HTTPException(
+            status_code=413,
+            detail={"code": "STORAGE_QUOTA_EXCEEDED", "message": "Your storage quota has been reached. Delete old files to upload more."},
+        )
+
     settings.upload_dir.mkdir(parents=True, exist_ok=True)
     stored_name = f"{secrets.token_hex(16)}{suffix}"
     path = settings.upload_dir.resolve() / stored_name
@@ -184,6 +199,11 @@ async def store_attachment(
                     raise HTTPException(
                         status_code=413,
                         detail={"code": "FILE_TOO_LARGE", "message": "File exceeds the configured upload limit"},
+                    )
+                if used_bytes + file_size > settings.user_storage_quota_bytes:
+                    raise HTTPException(
+                        status_code=413,
+                        detail={"code": "STORAGE_QUOTA_EXCEEDED", "message": "File would exceed your storage quota"},
                     )
                 digest.update(chunk)
                 destination.write(chunk)
@@ -258,9 +278,18 @@ async def store_attachment(
 async def upload_attachment(
     conversation_id: str = Form(...),
     file: UploadFile = File(...),
+    request: Request = None,
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    await _enforce_rate_limit(
+        db,
+        f"upload_user:{user.id}:{_client_ip(request)}",
+        max_attempts=30,
+        window_seconds=60,
+        code="UPLOAD_RATE_LIMITED",
+        message="Too many file uploads. Please wait a moment before uploading again.",
+    )
     return await store_attachment(db, conversation_id, file, user)
 
 
@@ -269,9 +298,18 @@ async def upload_voice_message(
     conversation_id: str = Form(...),
     duration_seconds: Optional[float] = Form(default=None),
     file: UploadFile = File(...),
+    request: Request = None,
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    await _enforce_rate_limit(
+        db,
+        f"upload_user:{user.id}:{_client_ip(request)}",
+        max_attempts=30,
+        window_seconds=60,
+        code="UPLOAD_RATE_LIMITED",
+        message="Too many voice uploads. Please wait a moment before uploading again.",
+    )
     return await store_attachment(db, conversation_id, file, user, is_voice=True, duration_seconds=duration_seconds)
 
 
@@ -390,7 +428,12 @@ async def download_attachment(
     path = safe_stored_path(attachment)
     if not path.is_file():
         raise HTTPException(status_code=404, detail={"code": "FILE_NOT_FOUND", "message": "Stored file is unavailable"})
-    return FileResponse(path, filename=attachment.original_filename, media_type=attachment.mime_type)
+    return FileResponse(
+        path,
+        filename=attachment.original_filename,
+        media_type=attachment.mime_type,
+        headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "private, max-age=3600"},
+    )
 
 
 @router.delete("/{attachment_id}", summary="Delete an attachment")

@@ -50,6 +50,15 @@ SCHEMA_MIGRATIONS = [
     "ALTER TABLE messages ADD COLUMN IF NOT EXISTS is_pinned BOOLEAN NOT NULL DEFAULT FALSE",
     "ALTER TABLE messages ADD COLUMN IF NOT EXISTS pinned_at TIMESTAMPTZ",
     "ALTER TABLE messages ADD COLUMN IF NOT EXISTS pinned_by VARCHAR(36)",
+    "ALTER TABLE refresh_tokens ADD COLUMN IF NOT EXISTS family_id VARCHAR(36) NOT NULL DEFAULT ''",
+    "UPDATE refresh_tokens SET family_id = id WHERE family_id = ''",
+    "CREATE INDEX IF NOT EXISTS ix_refresh_tokens_family_id ON refresh_tokens (family_id)",
+    "ALTER TABLE refresh_tokens ADD COLUMN IF NOT EXISTS replaced_by_id VARCHAR(36)",
+    "ALTER TABLE refresh_tokens ADD COLUMN IF NOT EXISTS user_agent VARCHAR(255)",
+    "ALTER TABLE refresh_tokens ADD COLUMN IF NOT EXISTS ip_address VARCHAR(64)",
+    "ALTER TABLE refresh_tokens ADD COLUMN IF NOT EXISTS last_used_at TIMESTAMPTZ",
+    "CREATE INDEX IF NOT EXISTS ix_messages_conv_created ON messages (conversation_id, created_at)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS uq_messages_client_idempotency ON messages (conversation_id, sender_id, client_message_id) WHERE client_message_id IS NOT NULL",
 ]
 
 

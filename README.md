@@ -1,6 +1,6 @@
 # LAN Messenger
 
-A React, FastAPI, MongoDB, and WebSocket messenger for local-network use. It supports
+A React, FastAPI, PostgreSQL 17, and WebSocket messenger for local-network use. It supports
 private and group conversations, attachments, profile pictures, per-message emoji
 reactions, per-user archive/restore, and delivered/read receipts. Message, edit,
 upload, and receipt times are displayed in India Standard Time (IST). Messages
@@ -31,16 +31,16 @@ LAN IP address, for example `http://192.168.1.25:5173`. Allow the selected ports
 through the host firewall if needed. `0.0.0.0` is a server bind address, not a URL
 to enter in the browser.
 
-Docker Compose stores MongoDB data in a named volume and stores uploaded files in
+Docker Compose stores PostgreSQL data in a named volume (`postgres_data`) and stores uploaded files in
 `backend/uploads` on the host. `docker compose down` stops the services without
-deleting MongoDB data. **Do not use `docker compose down -v` unless you intend to
-permanently delete the MongoDB volume.** The app defaults to ports 5173, 8000, and
-27017; set `WEB_HOST_PORT`, `API_HOST_PORT`, or `MONGO_HOST_PORT` in `.env` to
+deleting PostgreSQL data. **Do not use `docker compose down -v` unless you intend to
+permanently delete the PostgreSQL volume.** The app defaults to ports 5173, 8000, and
+5432; set `WEB_HOST_PORT`, `API_HOST_PORT`, or `POSTGRES_HOST_PORT` in `.env` to
 change the host ports.
 
 ## Local development
 
-Start a local MongoDB instance, then from the project root:
+Start a local PostgreSQL 17 instance (with database `lan_messenger`), then from the project root:
 
 ```bash
 cp .env.example .env
@@ -60,8 +60,14 @@ npm run dev
 ```
 
 The local frontend is at http://localhost:5173 and the API docs at
-http://localhost:8000/docs. Local development uses `MONGO_URL` from `.env`
-(default `mongodb://localhost:27017`).
+http://localhost:8000/docs. Local development uses `DATABASE_URL` from `.env`
+(default `postgresql+psycopg://localhost:5432/lan_messenger`).
+
+### Database Migrations (Alembic)
+
+```bash
+docker compose exec -T backend alembic upgrade head
+```
 
 ## API and real-time events
 
@@ -118,8 +124,8 @@ enforced. Deleted attachment downloads and shared-file listings are revoked.
 From the project root:
 
 ```bash
-PYTHONPATH=backend .venv/bin/python -m unittest discover -s backend/app -p 'test_*.py' -v
-python -m compileall -q backend/app
+docker compose exec -T backend python -m unittest app.test_exceptions app.test_features -v
+python3 -m compileall -q backend/app
 cd frontend && npm run build
 ```
 

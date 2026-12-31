@@ -12,10 +12,13 @@ from app.email_service import send_account_recovery_email, send_otp_email, send_
 from app.models import (
     AccountRecoveryCode,
     AccountRecoveryRequest,
+    Conversation,
     EmailOTP,
     LoginAttempt,
     PasswordResetToken,
+    RefreshToken,
     User,
+    WebSocketTicket,
 )
 from app.schemas import (
     AuthResponse,
@@ -42,10 +45,10 @@ from app.security import (
     hash_password,
     revoke_all_user_refresh_tokens,
     revoke_refresh_token,
-    validate_refresh_token,
+    rotate_refresh_token,
     verify_password,
 )
-from app.utils import public_user
+from app.utils import parse_uuid, public_user
 
 router = APIRouter(prefix="/api/auth", tags=["AUTHENTICATION"])
 
@@ -85,9 +88,49 @@ async def check_username(
     }
 
 
+async def _enforce_rate_limit(
+    db: AsyncSession,
+    key: str,
+    max_attempts: int,
+    window_seconds: int,
+    code: str,
+    message: str,
+) -> None:
+    """DB-backed sliding-window rate limiter shared across workers."""
+    now = datetime.now(timezone.utc)
+    row = (await db.execute(select(LoginAttempt).where(LoginAttempt.attempt_key == key))).scalar_one_or_none()
+    if row and row.locked_until and row.locked_until > now:
+        rem = int((row.locked_until - now).total_seconds()) + 1
+        raise HTTPException(status_code=429, headers={"Retry-After": str(rem)}, detail={"code": code, "message": message})
+    window = timedelta(seconds=window_seconds)
+    if not row:
+        row = LoginAttempt(attempt_key=key, failed_attempts=1, first_failed_at=now, locked_until=None, updated_at=now)
+        db.add(row)
+    else:
+        if not row.first_failed_at or (now - row.first_failed_at) > window:
+            row.failed_attempts = 0
+            row.first_failed_at = now
+            row.locked_until = None
+        row.failed_attempts += 1
+        row.updated_at = now
+    if row.failed_attempts > max_attempts:
+        row.locked_until = now + window
+        await db.commit()
+        raise HTTPException(status_code=429, headers={"Retry-After": str(window_seconds)}, detail={"code": code, "message": message})
+    await db.commit()
+
+
 @router.post("/send-otp", response_model=OTPResponse, summary="Send email verification OTP")
-async def send_otp(payload: SendOTPRequest, db: AsyncSession = Depends(get_db)):
+async def send_otp(payload: SendOTPRequest, request: Request = None, db: AsyncSession = Depends(get_db)):
     email = str(payload.email).lower().strip()
+    await _enforce_rate_limit(
+        db,
+        f"otp_ip:{_client_ip(request)}",
+        max_attempts=10,
+        window_seconds=300,
+        code="RATE_LIMITED",
+        message="Too many OTP requests. Please try again later.",
+    )
 
     existing_user = await db.execute(select(User).where(func.lower(User.email) == email))
     if existing_user.scalar_one_or_none():
@@ -375,7 +418,8 @@ async def login(payload: LoginRequest, request: Request, db: AsyncSession = Depe
     await db.refresh(user)
 
     access = create_access_token(str(user.id))
-    refresh = await create_refresh_token(db, str(user.id))
+    user_agent = request.headers.get("user-agent") if request else None
+    refresh = await create_refresh_token(db, str(user.id), user_agent=user_agent, ip_address=ip_addr)
     return {
         "access_token": access,
         "refresh_token": refresh,
@@ -385,14 +429,120 @@ async def login(payload: LoginRequest, request: Request, db: AsyncSession = Depe
     }
 
 
-@router.post("/refresh", summary="Generate a new access token")
-async def refresh(payload: RefreshRequest, db: AsyncSession = Depends(get_db)):
-    record = await validate_refresh_token(db, payload.refresh_token)
-    access = create_access_token(record.user_id)
+@router.post("/refresh", summary="Rotate refresh token and generate a new access token")
+async def refresh(payload: RefreshRequest, request: Request = None, db: AsyncSession = Depends(get_db)):
+    ip_addr = _client_ip(request)
+    await _enforce_rate_limit(
+        db,
+        f"refresh_ip:{ip_addr}",
+        max_attempts=30,
+        window_seconds=60,
+        code="RATE_LIMITED",
+        message="Too many token refresh requests. Please slow down.",
+    )
+    user_agent = request.headers.get("user-agent") if request else None
+    access, new_refresh, _ = await rotate_refresh_token(
+        db, payload.refresh_token, user_agent=user_agent, ip_address=ip_addr
+    )
     return {
         "access_token": access,
+        "refresh_token": new_refresh,
         "token_type": "bearer",
         "expires_in": settings.access_token_minutes * 60,
+    }
+
+
+@router.get("/sessions", summary="List active sessions for the current user")
+async def list_sessions(
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    now = datetime.now(timezone.utc)
+    rows = (
+        await db.execute(
+            select(RefreshToken)
+            .where(
+                RefreshToken.user_id == user.id,
+                RefreshToken.revoked_at.is_(None),
+                RefreshToken.expires_at > now,
+            )
+            .order_by(RefreshToken.last_used_at.desc(), RefreshToken.created_at.desc())
+        )
+    ).scalars().all()
+    return {
+        "items": [
+            {
+                "id": row.id,
+                "user_agent": row.user_agent or "Unknown device",
+                "ip_address": row.ip_address or "Unknown",
+                "created_at": row.created_at,
+                "last_used_at": row.last_used_at or row.created_at,
+                "expires_at": row.expires_at,
+            }
+            for row in rows
+        ]
+    }
+
+
+@router.delete("/sessions/{session_id}", summary="Revoke a specific session")
+async def revoke_session(
+    session_id: str,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    sid = parse_uuid(session_id, "session_id")
+    row = (
+        await db.execute(
+            select(RefreshToken).where(RefreshToken.id == sid, RefreshToken.user_id == user.id)
+        )
+    ).scalar_one_or_none()
+    if not row:
+        raise HTTPException(status_code=404, detail={"code": "SESSION_NOT_FOUND", "message": "Session not found"})
+    if row.revoked_at is None:
+        row.revoked_at = datetime.now(timezone.utc)
+        await db.commit()
+    return {"message": "Session revoked", "session_id": sid}
+
+
+@router.delete("/sessions", summary="Log out from all active sessions")
+async def revoke_all_sessions(
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    await revoke_all_user_refresh_tokens(db, user.id)
+    await db.commit()
+    return {"message": "All sessions have been signed out"}
+
+
+@router.post("/ws-ticket", summary="Issue a short-lived single-use WebSocket ticket")
+async def issue_ws_ticket(
+    conversation_id: str = Query(...),
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    conv_id = parse_uuid(conversation_id, "conversation_id")
+    conv = (await db.execute(select(Conversation).where(Conversation.id == conv_id))).scalar_one_or_none()
+    if not conv or user.id not in {str(p) for p in (conv.participants or [])}:
+        raise HTTPException(
+            status_code=403,
+            detail={"code": "FORBIDDEN", "message": "You are not a participant in this conversation"},
+        )
+    now = datetime.now(timezone.utc)
+    raw_ticket = secrets.token_urlsafe(32)
+    ticket_hash = hashlib.sha256(raw_ticket.encode()).hexdigest()
+    db.add(
+        WebSocketTicket(
+            user_id=user.id,
+            conversation_id=conv_id,
+            ticket_hash=ticket_hash,
+            expires_at=now + timedelta(seconds=settings.ws_ticket_ttl_seconds),
+            created_at=now,
+        )
+    )
+    await db.commit()
+    return {
+        "ticket": raw_ticket,
+        "expires_in_seconds": settings.ws_ticket_ttl_seconds,
     }
 
 

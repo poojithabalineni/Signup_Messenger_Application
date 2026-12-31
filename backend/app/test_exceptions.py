@@ -11,7 +11,7 @@ from fastapi import HTTPException
 from fastapi.exceptions import RequestValidationError
 from jose import jwt
 from pydantic import ValidationError
-from sqlalchemy import delete
+from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError, OperationalError, SQLAlchemyError
 from starlette.datastructures import Headers, UploadFile
 
@@ -34,10 +34,11 @@ from app.exceptions.exception_handlers import (
 from app.main import app
 from app.models import Conversation, EmailOTP, ScheduledMessage, User
 from app.routers.attachments import download_attachment, store_attachment
-from app.routers.auth import login, register, verify_otp
+from app.routers.auth import issue_ws_ticket, list_sessions, login, refresh, register, revoke_session, verify_otp
 from app.routers.conversations import get_conversation
+from app.routers.messages import create_message
 from app.routers.users import get_user
-from app.schemas import LoginRequest, MessageCreate, RegisterRequest, VerifyOTPRequest
+from app.schemas import LoginRequest, MessageCreate, RefreshRequest, RegisterRequest, VerifyOTPRequest
 from app.security import get_current_user, hash_password
 from app.websocket_manager import ConnectionManager
 
@@ -321,6 +322,55 @@ class ExceptionHandlingIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(sent, 0)
             await db.refresh(sched)
             self.assertEqual(sched.status, "failed")
+
+    async def test_23_refresh_rotation_reuse_detection_and_sessions(self):
+        fake_req = SimpleNamespace(headers={"user-agent": "UnitTestBrowser/1.0"}, client=SimpleNamespace(host="127.0.0.1"))
+        async with AsyncSessionLocal() as db:
+            auth_res = await login(LoginRequest(email_or_username=self.u1.email, password="StrongPass1!"), fake_req, db)
+            r1 = auth_res["refresh_token"]
+
+            # Rotate r1 -> r2
+            rot = await refresh(RefreshRequest(refresh_token=r1), fake_req, db)
+            r2 = rot["refresh_token"]
+            self.assertNotEqual(r1, r2)
+
+            # Active session is listed
+            sessions = await list_sessions(self.u1, db)
+            self.assertGreaterEqual(len(sessions["items"]), 1)
+
+            # Reusing old r1 must fail with TOKEN_REUSE_DETECTED and revoke r2 too
+            with self.assertRaises(HTTPException) as reuse_ctx:
+                await refresh(RefreshRequest(refresh_token=r1), fake_req, db)
+            self.assertEqual(reuse_ctx.exception.status_code, 401)
+            self.assertEqual(reuse_ctx.exception.detail["code"], "TOKEN_REUSE_DETECTED")
+
+            with self.assertRaises(HTTPException) as revoked_ctx:
+                await refresh(RefreshRequest(refresh_token=r2), fake_req, db)
+            self.assertEqual(revoked_ctx.exception.status_code, 401)
+
+    async def test_24_ws_ticket_idempotency_and_storage_quota(self):
+        async with AsyncSessionLocal() as db:
+            # Single-use WS ticket for participant works; non-participant is forbidden
+            ticket_res = await issue_ws_ticket(self.conv_id, self.u1, db)
+            self.assertIn("ticket", ticket_res)
+            with self.assertRaises(HTTPException) as ws_unauth:
+                await issue_ws_ticket(self.conv_id, self.u3, db)
+            self.assertEqual(ws_unauth.exception.status_code, 403)
+
+            # Idempotent message creation with same client_message_id
+            conv = (await db.execute(select(Conversation).where(Conversation.id == self.conv_id))).scalar_one()
+            cid = f"idem-{uuid.uuid4().hex}"
+            m1 = await create_message(db, conv, self.u1, "Hello once", client_message_id=cid)
+            m2 = await create_message(db, conv, self.u1, "Hello once", client_message_id=cid)
+            self.assertEqual(m1["id"], m2["id"])
+
+            # Storage quota exceeded rejection
+            with patch.object(settings, "user_storage_quota_bytes", 2):
+                over = UploadFile(file=io.BytesIO(b"12345"), filename="over.txt", headers=Headers({"content-type": "text/plain"}))
+                with self.assertRaises(HTTPException) as q_ctx:
+                    await store_attachment(db, self.conv_id, over, self.u1)
+                self.assertEqual(q_ctx.exception.status_code, 413)
+                self.assertEqual(q_ctx.exception.detail["code"], "STORAGE_QUOTA_EXCEEDED")
 
 
 if __name__ == "__main__":

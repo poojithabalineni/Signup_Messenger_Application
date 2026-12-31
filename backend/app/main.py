@@ -1,21 +1,24 @@
 from datetime import datetime, timezone
+import hashlib
 import json
 import logging
 import uuid
+from typing import Optional
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect, WebSocketException
 from fastapi.middleware.cors import CORSMiddleware
-from jose import JWTError, jwt
-from sqlalchemy import select
+from jose import JWTError
+from sqlalchemy import select, update
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.background_tasks import start_background_jobs, stop_background_jobs
 from app.config import settings
 from app.database import AsyncSessionLocal, close_db, connect_db
 from app.exceptions import configure_logging, register_exception_handlers, request_id_var
-from app.models import Conversation, Message, User
+from app.models import Conversation, Message, User, WebSocketTicket
 from app.routers import attachments, auth, blocks, contacts, conversations, groups, health, messages, notifications, scheduled_messages, users
 from app.routers.attachments import message_attachments_router
 from app.routers.messages import create_message
+from app.security import decode_access_token
 from app.utils import parse_uuid
 from app.websocket_manager import manager
 
@@ -88,15 +91,46 @@ app.include_router(health.router)
 
 
 @app.websocket("/ws/chat/{conversation_id}")
-async def chat_socket(websocket: WebSocket, conversation_id: str, token: str):
-    """Authenticate using `?token=<access_token>` and join a participant-only room."""
+async def chat_socket(
+    websocket: WebSocket,
+    conversation_id: str,
+    ticket: Optional[str] = None,
+    token: Optional[str] = None,
+):
+    """Authenticate using a single-use `?ticket=` (preferred) or `?token=` and join a participant-only room."""
     try:
-        payload = jwt.decode(token, settings.jwt_secret, algorithms=[settings.jwt_algorithm])
-        if payload.get("type") != "access":
-            raise JWTError("Not an access token")
-        user_id = parse_uuid(payload["sub"], "user_id")
         conv_id = parse_uuid(conversation_id, "conversation_id")
-    except (JWTError, KeyError, HTTPException, TypeError):
+    except HTTPException:
+        await websocket.close(code=4401)
+        return
+
+    user_id = None
+    if ticket:
+        now = datetime.now(timezone.utc)
+        ticket_hash = hashlib.sha256(ticket.encode()).hexdigest()
+        async with AsyncSessionLocal() as db:
+            claim = await db.execute(
+                update(WebSocketTicket)
+                .where(
+                    WebSocketTicket.ticket_hash == ticket_hash,
+                    WebSocketTicket.conversation_id == conv_id,
+                    WebSocketTicket.used_at.is_(None),
+                    WebSocketTicket.expires_at > now,
+                )
+                .values(used_at=now)
+                .returning(WebSocketTicket.user_id)
+            )
+            row = claim.first()
+            await db.commit()
+            if row:
+                user_id = str(row[0])
+    elif token:
+        try:
+            user_id = parse_uuid(decode_access_token(token), "user_id")
+        except (JWTError, HTTPException, TypeError):
+            user_id = None
+
+    if not user_id:
         await websocket.close(code=4401)
         return
 
@@ -182,6 +216,10 @@ async def chat_socket(websocket: WebSocket, conversation_id: str, token: str):
                 )
                 continue
 
+            if event_name == "ping":
+                await websocket.send_json({"event": "pong", "data": {"ts": datetime.now(timezone.utc).isoformat()}})
+                continue
+
             if event_name == "message.send":
                 content = data.get("content")
                 client_message_id = data.get("client_message_id")
@@ -218,13 +256,25 @@ async def chat_socket(websocket: WebSocket, conversation_id: str, token: str):
                         sender = (await db.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
                         if not conv or not sender:
                             continue
-                        await create_message(
+                        created = await create_message(
                             db,
                             conv,
                             sender,
                             content.strip(),
                             reply_to=data.get("reply_to"),
                             client_message_id=client_message_id,
+                        )
+                        await websocket.send_json(
+                            {
+                                "event": "message.ack",
+                                "data": {
+                                    "id": created["id"],
+                                    "client_message_id": client_message_id,
+                                    "created_at": created["created_at"].isoformat()
+                                    if hasattr(created["created_at"], "isoformat")
+                                    else created["created_at"],
+                                },
+                            }
                         )
                     except HTTPException as error:
                         detail = error.detail if isinstance(error.detail, dict) else {}
