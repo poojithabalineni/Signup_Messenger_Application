@@ -35,6 +35,10 @@ async def get_db() -> AsyncGenerator[AsyncSession, None]:
 
 
 SCHEMA_MIGRATIONS = [
+    "ALTER TABLE users ADD COLUMN IF NOT EXISTS phone_number VARCHAR(32)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS ix_users_phone_number ON users (phone_number)",
+    "ALTER TABLE email_otps ADD COLUMN IF NOT EXISTS purpose VARCHAR(32) NOT NULL DEFAULT 'signup'",
+    "ALTER TABLE oauth_states ADD COLUMN IF NOT EXISTS provider VARCHAR(32) NOT NULL DEFAULT 'google'",
     "ALTER TABLE attachments ADD COLUMN IF NOT EXISTS is_voice_message BOOLEAN NOT NULL DEFAULT FALSE",
     "ALTER TABLE attachments ADD COLUMN IF NOT EXISTS duration_seconds DOUBLE PRECISION",
     "ALTER TABLE conversations ADD COLUMN IF NOT EXISTS disappearing_duration_seconds INTEGER",

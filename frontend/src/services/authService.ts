@@ -13,6 +13,18 @@ import type {
 } from "../types/auth";
 
 export const authService = {
+  async sendPhoneOtp(payload: { country_code: string; phone: string }) {
+    const { data } = await api.post("/auth/phone/send", payload);
+    return data;
+  },
+  async verifyPhoneOtp(payload: { country_code: string; phone: string; code: string }) {
+    const { data } = await api.post("/auth/phone/verify", payload);
+    return data;
+  },
+  async linkPhone(payload: { country_code: string; phone: string; code: string }) {
+    const { data } = await api.post("/auth/phone/link", payload);
+    return data;
+  },
   async checkUsername(username: string): Promise<UsernameCheckResponse> {
     const { data } = await api.get<UsernameCheckResponse>("/auth/check-username", {
       params: { username },

@@ -68,6 +68,34 @@ class Settings:
     google_redirect_uri = os.getenv("GOOGLE_REDIRECT_URI", "").strip()
     lan_public_url = os.getenv("LAN_PUBLIC_URL", "").strip().rstrip("/")
 
+    # Apple / Microsoft / GitHub OAuth
+    apple_client_id = os.getenv("APPLE_CLIENT_ID", "").strip()
+    apple_team_id = os.getenv("APPLE_TEAM_ID", "").strip()
+    apple_key_id = os.getenv("APPLE_KEY_ID", "").strip()
+    apple_private_key = os.getenv("APPLE_PRIVATE_KEY", "").replace("\\n", "\n").strip()
+    apple_redirect_uri = os.getenv("APPLE_REDIRECT_URI", "").strip()
+    microsoft_client_id = os.getenv("MICROSOFT_CLIENT_ID", "").strip()
+    microsoft_client_secret = os.getenv("MICROSOFT_CLIENT_SECRET", "").strip()
+    microsoft_tenant = os.getenv("MICROSOFT_TENANT", "common").strip()
+    microsoft_redirect_uri = os.getenv("MICROSOFT_REDIRECT_URI", "").strip()
+    github_client_id = os.getenv("GITHUB_CLIENT_ID", "").strip()
+    github_client_secret = os.getenv("GITHUB_CLIENT_SECRET", "").strip()
+    github_redirect_uri = os.getenv("GITHUB_REDIRECT_URI", "").strip()
+
+    # SMS provider
+    twilio_account_sid = os.getenv("TWILIO_ACCOUNT_SID", "").strip()
+    twilio_auth_token = os.getenv("TWILIO_AUTH_TOKEN", "").strip()
+    twilio_verify_service_sid = os.getenv("TWILIO_VERIFY_SERVICE_SID", "").strip()
+
+    # WebAuthn / passkeys
+    webauthn_rp_id = os.getenv("WEBAUTHN_RP_ID", "").strip()
+    webauthn_rp_name = os.getenv("WEBAUTHN_RP_NAME", "Acnora Connect").strip()
+    webauthn_origin = os.getenv("WEBAUTHN_ORIGIN", "").strip()
+
+    # TOTP / encryption
+    totp_issuer = os.getenv("TOTP_ISSUER", "Acnora Connect").strip()
+    totp_encryption_key = os.getenv("TOTP_ENCRYPTION_KEY", jwt_secret).strip()
+
 
 settings = Settings()
 settings.upload_dir.mkdir(parents=True, exist_ok=True)

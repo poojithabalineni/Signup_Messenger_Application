@@ -52,6 +52,8 @@ export interface RegisterResponse {
 export interface LoginRequest {
   email_or_username: string;
   password: string;
+  totp_code?: string;
+  backup_code?: string;
 }
 
 export interface AuthResponse {

@@ -98,6 +98,8 @@ class LoginRequest(BaseModel):
     model_config = ConfigDict(json_schema_extra={"example": {"email_or_username": "poojitha123", "password": "SecurePass123!"}})
     email_or_username: str = Field(min_length=1)
     password: str = Field(min_length=1)
+    totp_code: Optional[str] = Field(default=None, min_length=6, max_length=6, pattern=r"^\d{6}$")
+    backup_code: Optional[str] = Field(default=None, min_length=10, max_length=32)
 
 
 class RefreshRequest(BaseModel):
@@ -548,3 +550,60 @@ class ScheduledMessageUpdate(BaseModel):
         if not cleaned:
             raise ValueError("Scheduled message content cannot be blank")
         return cleaned
+
+
+class PhoneSendRequest(BaseModel):
+    country_code: str = Field(default="+91", pattern=r"^\+[1-9]\d{0,3}$")
+    phone: str = Field(min_length=6, max_length=20)
+
+
+class PhoneVerifyRequest(BaseModel):
+    country_code: str = Field(default="+91", pattern=r"^\+[1-9]\d{0,3}$")
+    phone: str = Field(min_length=6, max_length=20)
+    code: str = Field(min_length=6, max_length=6, pattern=r"^\d{6}$")
+
+
+class MagicLinkSendRequest(BaseModel):
+    email: EmailStr
+
+
+class MagicLinkVerifyRequest(BaseModel):
+    token: str = Field(min_length=32, max_length=256)
+
+
+class EmailLoginVerifyRequest(BaseModel):
+    email: EmailStr
+    code: str = Field(min_length=6, max_length=6, pattern=r"^\d{6}$")
+
+
+class OAuthExchangeRequest(BaseModel):
+    ticket: str = Field(min_length=20, max_length=256)
+
+
+class PasskeyRegisterStartRequest(BaseModel):
+    name: str = Field(default="Passkey", min_length=1, max_length=100)
+
+
+class PasskeyCompleteRequest(BaseModel):
+    challenge_id: str = Field(min_length=10, max_length=128)
+    credential: dict[str, Any]
+
+
+class PasskeyLoginStartRequest(BaseModel):
+    email_or_username: Optional[str] = Field(default=None, min_length=1, max_length=255)
+
+
+class TotpSetupVerifyRequest(BaseModel):
+    code: str = Field(min_length=6, max_length=6, pattern=r"^\d{6}$")
+
+
+class TotpVerifyRequest(BaseModel):
+    code: str = Field(min_length=6, max_length=6, pattern=r"^\d{6}$")
+
+
+class TotpDisableRequest(BaseModel):
+    code: str = Field(min_length=6, max_length=6, pattern=r"^\d{6}$")
+
+
+class ProviderLinkRequest(BaseModel):
+    ticket: str = Field(min_length=20, max_length=256)

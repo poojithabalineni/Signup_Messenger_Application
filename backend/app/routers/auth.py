@@ -1,6 +1,7 @@
 import hashlib
 import re
 import secrets
+import pyotp
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
@@ -19,6 +20,8 @@ from app.models import (
     RefreshToken,
     User,
     WebSocketTicket,
+    TotpCredential,
+    BackupRecoveryCode,
 )
 from app.schemas import (
     AuthResponse,
@@ -142,7 +145,7 @@ async def send_otp(payload: SendOTPRequest, request: Request = None, db: AsyncSe
     now = datetime.now(timezone.utc)
     latest_result = await db.execute(
         select(EmailOTP)
-        .where(EmailOTP.email == email, EmailOTP.consumed_at.is_(None))
+        .where(EmailOTP.email == email, EmailOTP.purpose == "signup", EmailOTP.consumed_at.is_(None))
         .order_by(EmailOTP.created_at.desc())
         .limit(1)
     )
@@ -164,6 +167,7 @@ async def send_otp(payload: SendOTPRequest, request: Request = None, db: AsyncSe
 
     otp_record = EmailOTP(
         email=email,
+        purpose="signup",
         otp_hash=_hash_otp(email, otp_code),
         expires_at=now + timedelta(minutes=settings.otp_expire_minutes),
         attempts=0,
@@ -187,7 +191,7 @@ async def verify_otp(payload: VerifyOTPRequest, db: AsyncSession = Depends(get_d
 
     latest_result = await db.execute(
         select(EmailOTP)
-        .where(EmailOTP.email == email, EmailOTP.consumed_at.is_(None))
+        .where(EmailOTP.email == email, EmailOTP.purpose == "signup", EmailOTP.consumed_at.is_(None))
         .order_by(EmailOTP.created_at.desc())
         .limit(1)
     )
@@ -252,6 +256,7 @@ async def register(payload: RegisterRequest, db: AsyncSession = Depends(get_db))
         select(EmailOTP)
         .where(
             EmailOTP.email == email,
+            EmailOTP.purpose == "signup",
             EmailOTP.verified_at.is_not(None),
             EmailOTP.consumed_at.is_(None),
         )
@@ -410,6 +415,33 @@ async def login(payload: LoginRequest, request: Request, db: AsyncSession = Depe
             status_code=401,
             detail={"code": "INVALID_CREDENTIALS", "message": "Invalid email/username or password"},
         )
+
+    totp = (await db.execute(select(TotpCredential).where(TotpCredential.user_id == user.id, TotpCredential.enabled.is_(True)))).scalar_one_or_none()
+    if totp:
+        backup_valid = False
+        if payload.backup_code:
+            code_hash = hashlib.sha256(payload.backup_code.strip().upper().encode()).hexdigest()
+            backup = (await db.execute(select(BackupRecoveryCode).where(
+                BackupRecoveryCode.user_id == user.id,
+                BackupRecoveryCode.code_hash == code_hash,
+                BackupRecoveryCode.used_at.is_(None),
+            ))).scalar_one_or_none()
+            if backup:
+                backup.used_at = now
+                backup_valid = True
+        if not payload.totp_code and not backup_valid:
+            raise HTTPException(
+                status_code=403,
+                detail={"code": "TOTP_REQUIRED", "message": "Enter your authenticator code to complete sign-in."},
+            )
+        if not backup_valid:
+            from app.routers.auth_methods import _totp_fernet
+            secret = _totp_fernet().decrypt(totp.secret_encrypted.encode()).decode()
+            if not pyotp.TOTP(secret).verify(payload.totp_code, valid_window=1):
+                raise HTTPException(
+                    status_code=401,
+                    detail={"code": "INVALID_TOTP", "message": "Invalid authenticator code."},
+                )
 
     await _clear_login_attempts(db, rate_keys)
     user.status = "online"

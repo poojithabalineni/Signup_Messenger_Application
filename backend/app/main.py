@@ -15,7 +15,8 @@ from app.config import settings
 from app.database import AsyncSessionLocal, close_db, connect_db
 from app.exceptions import configure_logging, register_exception_handlers, request_id_var
 from app.models import Conversation, Message, User, WebSocketTicket
-from app.routers import ai, attachments, auth, blocks, calls, contacts, conversations, decisions, e2ee, google_auth, groups, health, inbox, invites, locations, messages, notifications, safety, scheduled_messages, search, statuses, storage, tasks, timeline, users, vault, workspaces
+from app.routers import ai, attachments, auth, auth_methods, blocks, calls, contacts, conversations, decisions, e2ee, google_auth, groups, health, inbox, invites, locations, messages, notifications, safety, scheduled_messages, search, statuses, storage, tasks, timeline, users, vault, workspaces
+from app.routers import social_auth
 from app.routers.attachments import message_attachments_router
 from app.routers.messages import create_message
 from app.security import decode_access_token
@@ -77,6 +78,8 @@ async def shutdown():
 
 
 app.include_router(auth.router)
+app.include_router(auth_methods.router)
+app.include_router(social_auth.router)
 app.include_router(users.router)
 app.include_router(conversations.router)
 app.include_router(messages.router)

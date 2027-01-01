@@ -40,30 +40,14 @@ export default function GoogleSignInButton({ intent = "login" }) {
   };
 
   return (
-    <div style={{ marginTop: 18, display: "flex", flexDirection: "column", gap: 14 }}>
-      <div
-        style={{
-          width: "100%",
-          display: "flex",
-          alignItems: "center",
-          gap: 12,
-          fontSize: 11.5,
-          letterSpacing: "0.08em",
-          color: "#8696a0",
-        }}
-      >
-        <span style={{ flex: 1, height: 1, background: "rgba(134,150,160,0.25)" }} />
-        <span>OR</span>
-        <span style={{ flex: 1, height: 1, background: "rgba(134,150,160,0.25)" }} />
-      </div>
-
-      <button
-        type="button"
-        onClick={handleClick}
-        disabled={loading}
-        aria-busy={loading}
-        className="w-full inline-flex items-center justify-center gap-3 rounded-xl border border-[#dadce0] bg-white px-4 py-2.5 text-sm font-medium text-[#1f1f1f] shadow-sm transition-all duration-150 hover:bg-[#f8f9fa] hover:border-[#c6c9ce] hover:shadow active:bg-[#f1f3f4] focus:outline-none focus:ring-2 focus:ring-[#4285F4]/40 disabled:cursor-wait disabled:opacity-80"
-      >
+    <button
+      type="button"
+      onClick={handleClick}
+      disabled={loading}
+      aria-busy={loading}
+      className="relative h-12 w-full inline-flex items-center justify-center rounded-xl border border-[#dfe3e6] bg-white px-12 text-sm font-semibold text-[#1f1f1f] shadow-[0_1px_2px_rgba(0,0,0,0.04)] transition-all duration-150 hover:border-[#c8cdd1] hover:bg-[#f8f9fa] active:bg-[#f1f3f4] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#4285F4]/35 focus-visible:ring-offset-2 focus-visible:ring-offset-[#111b21] disabled:cursor-wait disabled:opacity-80"
+    >
+      <span className="absolute left-4 flex h-[20px] w-[20px] items-center justify-center">
         {loading ? (
           <span
             className="h-[18px] w-[18px] animate-spin rounded-full border-2 border-[#dadce0] border-t-[#4285F4]"
@@ -72,8 +56,8 @@ export default function GoogleSignInButton({ intent = "login" }) {
         ) : (
           <GoogleLogo />
         )}
-        <span>{loading ? "Redirecting to Google…" : label}</span>
-      </button>
-    </div>
+      </span>
+      <span>{loading ? "Redirecting to Google…" : label}</span>
+    </button>
   );
 }
